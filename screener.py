@@ -1,0 +1,178 @@
+# -*- coding: utf-8 -*-
+"""
+급등 후보 종목 스크리너 (일목균형표 후행스팬 돌파 임박 + 거래량 조건)
+
+조건
+ 1) 3개월 이상 하락: 최근 250거래일 고점 -> 이후 저점까지 63거래일(약 3개월) 이상 걸렸고 낙폭 20% 이상
+ 2) 후행스팬(오늘 종가를 26일 뒤로 그린 선)이 아직 26일 전 주가선 아래에 있으나,
+    주가가 오늘 수준을 유지하면 3거래일 뒤 주가선을 뚫는 상태 (정확히 3거래일 뒤인 종목만)
+ 3) 거래량: 오늘 거래량 > 60일 평균 거래량  또는  10일 평균거래량이 30일 평균거래량을 최근 3일 내 골든크로스
+결과: 상위 20종목을 CSV / Markdown / HTML 로 저장
+
+데이터: 네이버 금융 공개 차트 데이터(fchart.stock.naver.com), 종목목록은 pykrx -> 실패 시 네이버 시가총액 페이지
+실행: python screener.py            (결과는 ./reports/ 폴더)
+필요 패키지: pip install pandas requests pykrx
+"""
+import os, re, sys, time, json, datetime as dt
+from concurrent.futures import ThreadPoolExecutor
+import requests
+import pandas as pd
+
+UA = {"User-Agent": "Mozilla/5.0"}
+TOP_N = 20
+DECLINE_DAYS = 63          # 약 3개월
+MIN_DRAWDOWN = 0.20        # 고점 대비 20% 이상 하락
+TARGET_DAYS = 3            # 후행스팬 돌파까지 남은 일수 목표
+MAX_DAYS = 3               # 정확히 3일 뒤 돌파 예상 종목만
+MIN_TURNOVER = 3e8         # 20일 평균 거래대금 3억원 미만 제외
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
+
+
+# ---------------- 데이터 수집 ----------------
+def ticker_list():
+    try:
+        from pykrx import stock
+        today = dt.date.today().strftime("%Y%m%d")
+        rows = []
+        for m in ("KOSPI", "KOSDAQ"):
+            for t in stock.get_market_ticker_list(today, market=m):
+                rows.append((t, stock.get_market_ticker_name(t), m))
+        if rows:
+            return pd.DataFrame(rows, columns=["code", "name", "market"])
+    except Exception as e:
+        print("pykrx 종목목록 실패, 네이버로 대체:", e, file=sys.stderr)
+    rows = []
+    for sosok, m in ((0, "KOSPI"), (1, "KOSDAQ")):
+        for page in range(1, 60):
+            url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
+            html = requests.get(url, headers=UA, timeout=10).content.decode("euc-kr", "ignore")
+            found = re.findall(r'/item/main\.naver\?code=(\d{6})" class="tltle">([^<]+)</a>', html)
+            if not found:
+                break
+            rows += [(c, n, m) for c, n in found]
+    return pd.DataFrame(rows, columns=["code", "name", "market"]).drop_duplicates("code")
+
+
+def daily_ohlcv(code, count=300):
+    url = (f"https://fchart.stock.naver.com/sise.nhn?symbol={code}"
+           f"&timeframe=day&count={count}&requestType=0")
+    for _ in range(3):
+        try:
+            txt = requests.get(url, headers=UA, timeout=10).text
+            items = re.findall(r'data="([^"]+)"', txt)
+            if not items:
+                return None
+            df = pd.DataFrame([i.split("|") for i in items],
+                              columns=["date", "open", "high", "low", "close", "volume"])
+            df["date"] = pd.to_datetime(df["date"])
+            for c in ["open", "high", "low", "close", "volume"]:
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+            return df.set_index("date").dropna()
+        except Exception:
+            time.sleep(1)
+    return None
+
+
+# ---------------- 조건 계산 ----------------
+def evaluate(df):
+    """조건을 계산해 dict 반환 (조건 불충족이면 None)"""
+    if df is None or len(df) < 130:
+        return None
+    c, v = df["close"], df["volume"]
+    if (c.iloc[-20:] * v.iloc[-20:]).mean() < MIN_TURNOVER or v.iloc[-1] == 0:
+        return None
+
+    # 1) 3개월 이상 하락
+    win = c.iloc[-250:]
+    hi_pos = int(win.values.argmax())
+    after = win.iloc[hi_pos:]
+    lo_pos = hi_pos + int(after.values.argmin())
+    decline_days = lo_pos - hi_pos
+    drawdown = 1 - win.iloc[lo_pos] / win.iloc[hi_pos]
+    if decline_days < DECLINE_DAYS or drawdown < MIN_DRAWDOWN:
+        return None
+
+    # 2) 후행스팬 돌파 임박 : 오늘 종가 vs 26일 전 주가선
+    #    후행스팬(t) = close[t], 비교 대상 주가선 = close[t-26]
+    #    k일 뒤에는 비교 대상이 close[t-26+k] 로 바뀜 -> 주가가 그대로면 처음으로 넘는 k를 찾음
+    now = c.iloc[-1]
+    ref_today = c.iloc[-27]                 # 26거래일 전(오늘 포함 기준)
+    if now > ref_today:                     # 이미 돌파 -> 제외
+        return None
+    days_to_cross = None
+    for k in range(1, MAX_DAYS + 1):
+        if now > c.iloc[-27 + k]:
+            days_to_cross = k
+            break
+    if days_to_cross != TARGET_DAYS:
+        return None
+    chikou_gap = now / ref_today - 1        # 음수 = 아직 아래
+
+    # 3) 거래량 조건
+    vol60 = v.iloc[-61:-1].mean()
+    vol_ratio60 = v.iloc[-1] / vol60 if vol60 else 0
+    ma10, ma30 = v.rolling(10).mean(), v.rolling(30).mean()
+    diff = (ma10 - ma30).iloc[-4:]
+    golden = bool((diff.iloc[:-1] <= 0).any() and diff.iloc[-1] > 0)
+    if not (vol_ratio60 > 1 or golden):
+        return None
+
+    return {
+        "종가": int(now),
+        "고점대비(%)": round(float(-drawdown) * 100, 1),
+        "하락기간(일)": decline_days,
+        "후행스팬 괴리(%)": round(float(chikou_gap) * 100, 2),
+        "돌파예상(일)": days_to_cross,
+        "거래량/60일평균": round(float(vol_ratio60), 2),
+        "10/30 거래량비": round(float(ma10.iloc[-1] / ma30.iloc[-1]), 2),
+        "거래량 골든크로스": "O" if golden else "",
+        "기준일": df.index[-1].strftime("%Y-%m-%d"),
+    }
+
+
+def run():
+    tickers = ticker_list()
+    tickers = tickers[~tickers["name"].str.contains(r"스팩|ETN|리츠|우$|우B$|우\(전환\)", regex=True)]
+    print(f"대상 종목 {len(tickers)}개", file=sys.stderr)
+
+    def work(row):
+        try:
+            r = evaluate(daily_ohlcv(row.code))
+            if r:
+                return {"종목코드": row.code, "종목명": row.name, "시장": row.market, **r}
+        except Exception as e:
+            print(row.code, e, file=sys.stderr)
+        return None
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        hits = [r for r in ex.map(work, tickers.itertuples()) if r]
+
+    res = pd.DataFrame(hits)
+    if res.empty:
+        print("조건을 만족하는 종목이 없습니다.")
+        return res
+    res = (res.sort_values("거래량/60일평균", ascending=False)
+              .head(TOP_N).reset_index(drop=True))
+    res.index += 1
+    save(res)
+    return res
+
+
+def save(res):
+    os.makedirs(OUT_DIR, exist_ok=True)
+    day = res["기준일"].iloc[0]
+    base = os.path.join(OUT_DIR, f"screener_{day}")
+    res.to_csv(base + ".csv", encoding="utf-8-sig", index_label="순위")
+    try:
+        md = res.to_markdown(index_label="순위")
+    except ImportError:          # tabulate 미설치 시
+        md = res.to_string()
+    open(base + ".md", "w", encoding="utf-8").write(f"# 급등 후보 {len(res)}선 ({day})\n\n{md}\n")
+    res.to_html(base + ".html", index_label="순위", border=0)
+    res.to_json(os.path.join(OUT_DIR, "latest.json"), orient="records", force_ascii=False)
+    print(res.to_string())
+    print("저장:", base + ".csv")
+
+
+if __name__ == "__main__":
+    run()

@@ -1,0 +1,23 @@
+name: daily-screener
+on:
+  schedule:
+    - cron: "0 8 * * 1-5"   # 매주 평일 17:00 KST (08:00 UTC)
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pandas requests pykrx tabulate
+      - run: python screener.py
+      - name: commit reports
+        run: |
+          git config user.name "screener-bot"
+          git config user.email "screener-bot@users.noreply.github.com"
+          git add reports
+          git commit -m "report $(date -u +%F)" || echo "no changes"
+          git push
