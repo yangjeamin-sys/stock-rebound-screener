@@ -30,26 +30,28 @@ OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 
 # ---------------- 데이터 수집 ----------------
 def ticker_list():
-    try:
-        from pykrx import stock
-        today = dt.date.today().strftime("%Y%m%d")
-        rows = []
-        for m in ("KOSPI", "KOSDAQ"):
-            for t in stock.get_market_ticker_list(today, market=m):
-                rows.append((t, stock.get_market_ticker_name(t), m))
-        if rows:
-            return pd.DataFrame(rows, columns=["code", "name", "market"])
-    except Exception as e:
-        print("pykrx 종목목록 실패, 네이버로 대체:", e, file=sys.stderr)
+    """네이버 금융 시가총액 페이지 -> 실패 시 pykrx"""
     rows = []
     for sosok, m in ((0, "KOSPI"), (1, "KOSDAQ")):
         for page in range(1, 60):
             url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
-            html = requests.get(url, headers=UA, timeout=10).content.decode("euc-kr", "ignore")
+            try:
+                html = requests.get(url, headers=UA, timeout=10).content.decode("euc-kr", "ignore")
+            except Exception as e:
+                print("네이버 목록 오류:", e, file=sys.stderr)
+                break
             found = re.findall(r'/item/main\.naver\?code=(\d{6})" class="tltle">([^<]+)</a>', html)
             if not found:
                 break
             rows += [(c, n, m) for c, n in found]
+    if len(rows) > 500:
+        return pd.DataFrame(rows, columns=["code", "name", "market"]).drop_duplicates("code")
+    print(f"네이버 목록 {len(rows)}개뿐, pykrx로 대체", file=sys.stderr)
+    from pykrx import stock
+    today = dt.date.today().strftime("%Y%m%d")
+    for m in ("KOSPI", "KOSDAQ"):
+        for t in stock.get_market_ticker_list(today, market=m):
+            rows.append((t, stock.get_market_ticker_name(t), m))
     return pd.DataFrame(rows, columns=["code", "name", "market"]).drop_duplicates("code")
 
 
@@ -148,8 +150,15 @@ def run():
         hits = [r for r in ex.map(work, tickers.itertuples()) if r]
 
     res = pd.DataFrame(hits)
+    os.makedirs(OUT_DIR, exist_ok=True)
+    status = {"run_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+              "scanned": int(len(tickers)), "hits": int(len(res))}
+    json.dump(status, open(os.path.join(OUT_DIR, "status.json"), "w"), ensure_ascii=False)
+    if len(tickers) == 0:
+        sys.exit("종목 목록을 받지 못했습니다 (데이터 소스 접속 실패)")
     if res.empty:
         print("조건을 만족하는 종목이 없습니다.")
+        res.to_json(os.path.join(OUT_DIR, "latest.json"), orient="records", force_ascii=False)
         return res
     res = (res.sort_values("거래량/60일평균", ascending=False)
               .head(TOP_N).reset_index(drop=True))
