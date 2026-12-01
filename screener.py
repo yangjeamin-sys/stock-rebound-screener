@@ -9,7 +9,7 @@
  3) 거래량: 오늘 거래량 > 60일 평균 거래량  또는  10일 평균거래량이 30일 평균거래량을 최근 3일 내 골든크로스
 결과: 상위 20종목을 CSV / Markdown / HTML 로 저장
 
-데이터: 네이버 금융 공개 차트 데이터(fchart.stock.naver.com), 종목목록은 pykrx -> 실패 시 네이버 시가총액 페이지
+데이터: 네이버 금융 공개 차트 데이터(fchart.stock.naver.com), 종목목록은 네이버 증권(m.stock.naver.com) -> 실패 시 pykrx
 실행: python screener.py            (결과는 ./reports/ 폴더)
 필요 패키지: pip install pandas requests pykrx
 """
@@ -30,20 +30,20 @@ OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 
 # ---------------- 데이터 수집 ----------------
 def ticker_list():
-    """네이버 금융 시가총액 페이지 -> 실패 시 pykrx"""
+    """네이버 증권 모바일 API(시가총액순) -> 실패 시 pykrx"""
     rows = []
-    for sosok, m in ((0, "KOSPI"), (1, "KOSDAQ")):
-        for page in range(1, 60):
-            url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
+    for m in ("KOSPI", "KOSDAQ"):
+        for page in range(1, 40):
+            url = f"https://m.stock.naver.com/api/stocks/marketValue/{m}?page={page}&pageSize=100"
             try:
-                html = requests.get(url, headers=UA, timeout=10).content.decode("euc-kr", "ignore")
+                stocks = requests.get(url, headers=UA, timeout=10).json().get("stocks", [])
             except Exception as e:
                 print("네이버 목록 오류:", e, file=sys.stderr)
                 break
-            found = re.findall(r'/item/main\.naver\?code=(\d{6})" class="tltle">([^<]+)</a>', html)
-            if not found:
+            if not stocks:
                 break
-            rows += [(c, n, m) for c, n in found]
+            rows += [(x["itemCode"], x["stockName"], m) for x in stocks
+                     if x.get("stockEndType", "stock") == "stock"]
     if len(rows) > 500:
         return pd.DataFrame(rows, columns=["code", "name", "market"]).drop_duplicates("code")
     print(f"네이버 목록 {len(rows)}개뿐, pykrx로 대체", file=sys.stderr)
