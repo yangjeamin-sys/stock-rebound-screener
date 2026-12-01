@@ -177,7 +177,7 @@ def save(res):
     except ImportError:          # tabulate 미설치 시
         md = res.to_string()
     open(base + ".md", "w", encoding="utf-8").write(f"# 급등 후보 {len(res)}선 ({day})\n\n{md}\n")
-    res.to_html(base + ".html", index_label="순위", border=0)
+    res.rename_axis("순위").to_html(base + ".html", border=0)
     res.to_json(os.path.join(OUT_DIR, "latest.json"), orient="records", force_ascii=False)
     print(res.to_string())
     print("저장:", base + ".csv")
