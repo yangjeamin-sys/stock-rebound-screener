@@ -5,7 +5,7 @@
 조건
  1) 3개월 이상 하락: 최근 250거래일 고점 -> 이후 저점까지 63거래일(약 3개월) 이상 걸렸고 낙폭 20% 이상
  2) 후행스팬(오늘 종가를 26일 뒤로 그린 선)이 아직 26일 전 주가선 아래에 있으나,
-    주가가 오늘 수준을 유지하면 3거래일 뒤 주가선을 뚫는 상태 (정확히 3거래일 뒤인 종목만)
+    주가가 오늘 수준을 유지하면 3거래일 뒤 주가선을 뚫는 상태 (2~4거래일 뒤, 3일에 가까울수록 우선)
  3) 거래량: 오늘 거래량 > 60일 평균 거래량  또는  10일 평균거래량이 30일 평균거래량을 최근 3일 내 골든크로스
 결과: 상위 20종목을 CSV / Markdown / HTML 로 저장
 
@@ -23,7 +23,7 @@ TOP_N = 20
 DECLINE_DAYS = 63          # 약 3개월
 MIN_DRAWDOWN = 0.20        # 고점 대비 20% 이상 하락
 TARGET_DAYS = 3            # 후행스팬 돌파까지 남은 일수 목표
-MAX_DAYS = 3               # 정확히 3일 뒤 돌파 예상 종목만
+MIN_DAYS, MAX_DAYS = 2, 4  # 2~4거래일 뒤 돌파 예상 종목 (3일 우선)
 MIN_TURNOVER = 3e8         # 20일 평균 거래대금 3억원 미만 제외
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 
@@ -106,7 +106,7 @@ def evaluate(df):
         if now > c.iloc[-27 + k]:
             days_to_cross = k
             break
-    if days_to_cross != TARGET_DAYS:
+    if days_to_cross is None or not (MIN_DAYS <= days_to_cross <= MAX_DAYS):
         return None
     chikou_gap = now / ref_today - 1        # 음수 = 아직 아래
 
@@ -160,8 +160,9 @@ def run():
         print("조건을 만족하는 종목이 없습니다.")
         res.to_json(os.path.join(OUT_DIR, "latest.json"), orient="records", force_ascii=False)
         return res
-    res = (res.sort_values("거래량/60일평균", ascending=False)
-              .head(TOP_N).reset_index(drop=True))
+    res["_rank"] = (res["돌파예상(일)"] - TARGET_DAYS).abs()
+    res = (res.sort_values(["_rank", "거래량/60일평균"], ascending=[True, False])
+              .drop(columns="_rank").head(TOP_N).reset_index(drop=True))
     res.index += 1
     save(res)
     return res
