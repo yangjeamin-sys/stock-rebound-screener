@@ -173,7 +173,7 @@ def save(res):
     base = os.path.join(OUT_DIR, f"screener_{day}")
     res.to_csv(base + ".csv", encoding="utf-8-sig", index_label="순위")
     try:
-        md = res.to_markdown(index_label="순위")
+        md = res.rename_axis("순위").to_markdown()
     except ImportError:          # tabulate 미설치 시
         md = res.to_string()
     open(base + ".md", "w", encoding="utf-8").write(f"# 급등 후보 {len(res)}선 ({day})\n\n{md}\n")
