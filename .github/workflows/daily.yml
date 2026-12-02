@@ -1,7 +1,7 @@
 name: daily-screener
 on:
   schedule:
-    - cron: "0 8 * * 1-5"   # 매주 평일 17:00 KST (08:00 UTC)
+    - cron: "35 6 * * 1-5"  # 매주 평일 15:35 KST (06:35 UTC, 장 마감 직후) -> 16시 전 리포트
   workflow_dispatch: {}
 permissions:
   contents: write
