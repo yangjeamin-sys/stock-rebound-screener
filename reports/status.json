@@ -1,1 +1,1 @@
-{"run_at": "2026-12-06T10:23:05.653529+00:00", "기준일": "2026-12-04", "scanned": 2571, "mcap_ok": 1252, "hits": 0, "theme_hits": 0, "intersection": [], "theme_mode": "일봉(15분봉 수신 실패)", "kospi_1d": -5.01, "kosdaq_1d": -5.92, "kospi_5d": 6.63, "kosdaq_5d": 0.34}
+{"run_at": "2026-12-06T10:29:57.383082+00:00", "기준일": "2026-12-04", "scanned": 2571, "mcap_ok": 1252, "hits": 0, "theme_hits": 10, "intersection": [], "theme_mode": "15분봉", "kospi_1d": -5.01, "kosdaq_1d": -5.92, "kospi_5d": 6.63, "kosdaq_5d": 0.34}
