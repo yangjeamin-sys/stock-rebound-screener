@@ -4,7 +4,7 @@
 
 [1] 강한 테마 + 지수 약세 때 버티는 종목 (10개)
     - 대상 테마: THEMES (초전도체, IT보안, 양자기술, 핵융합에너지, 딥페이크, 광섬유/광통신, 생체인식)
-      종목 구성은 네이버 증권 테마 페이지에서 가져옴
+      종목 구성은 네이버 증권 테마에서 가져옴
     - 테마 강도: 테마 소속 종목(시총 1000억 이상) 동일가중 5일 수익률이 코스피·코스닥 5일 수익률보다 높으면 '강세 테마'
     - 코스피 15분봉(최근 5거래일)에서 코스피가 하락한 봉만 골라, 그 봉들에서 종목이
       오르거나 버틴 비율(버팀률)과 코스피 대비 초과수익(약세구간 초과수익)을 계산
@@ -18,8 +18,8 @@
 [3] 1과 2의 교집합은 중점 분석. 1번 종목에는 2번 세부조건 충족 여부도 함께 표시
 공통: 시가총액 1000억원 미만 제외
 
-데이터: 네이버 금융 공개 차트(fchart.stock.naver.com), 종목·시총(m.stock.naver.com, 실패 시 pykrx),
-        테마 구성(finance.naver.com/sise/theme.naver)
+데이터: 네이버 일봉(fchart.stock.naver.com), 1분봉(api.stock.naver.com),
+        종목·시총·테마 구성(m.stock.naver.com, 종목목록 실패 시 pykrx)
 실행: python screener.py   (결과는 ./reports/)
 필요 패키지: pip install pandas requests pykrx tabulate
 """
@@ -123,11 +123,23 @@ def daily_ohlcv(code, count=300):
 
 
 def intraday_15m(symbol):
-    """1분봉 -> 15분봉 종가 (최근 INTRADAY_DAYS 거래일)"""
-    df = _fchart(symbol, "minute", 420 * (INTRADAY_DAYS + 1))
-    if df is None or df.empty:
+    """네이버 1분봉 -> 15분봉 종가 (최근 INTRADAY_DAYS 거래일, 정규장 09:00~15:30)"""
+    kind = "index" if symbol in ("KOSPI", "KOSDAQ") else "item"
+    end = dt.datetime.now(dt.timezone(dt.timedelta(hours=9)))
+    start = end - dt.timedelta(days=INTRADAY_DAYS * 2 + 4)
+    url = (f"https://api.stock.naver.com/chart/domestic/{kind}/{symbol}/minute"
+           f"?startDateTime={start:%Y%m%d}0900&endDateTime={end:%Y%m%d}1600")
+    rows = None
+    for _ in range(3):
+        try:
+            rows = requests.get(url, headers=UA, timeout=15).json()
+            break
+        except Exception:
+            time.sleep(1)
+    if not rows:
         return None
-    s = df["close"]
+    s = pd.Series([_num(x.get("currentPrice")) for x in rows],
+                  index=pd.to_datetime([x["localDateTime"][:12] for x in rows], format="%Y%m%d%H%M")).dropna()
     s = s[(s.index.time >= dt.time(9, 0)) & (s.index.time <= dt.time(15, 30))]
     days = sorted(set(s.index.date))[-INTRADAY_DAYS:]
     s = s[pd.Index(s.index.date).isin(days)]
@@ -135,33 +147,35 @@ def intraday_15m(symbol):
 
 
 def theme_members():
-    """네이버 테마 목록에서 THEMES 키워드에 맞는 테마의 소속 종목 -> {code: [사용자테마,...]}, 매칭 테마명"""
+    """네이버 테마 목록에서 THEMES 키워드에 맞는 테마의 소속 종목 -> {code: {사용자테마}}, 매칭 테마명"""
     found = {}
-    for page in range(1, 12):
+    for page in range(1, 10):
         try:
-            r = requests.get(f"https://finance.naver.com/sise/theme.naver?&page={page}", headers=UA, timeout=10)
-            r.encoding = "euc-kr"
+            groups = requests.get(f"https://m.stock.naver.com/api/stocks/theme?page={page}&pageSize=100",
+                                  headers=UA, timeout=10).json().get("groups", [])
         except Exception as e:
             print("테마 목록 오류:", e, file=sys.stderr)
             break
-        hits = re.findall(r'sise_group_detail\.naver\?type=theme&(?:amp;)?no=(\d+)"[^>]*>([^<]+)</a>', r.text)
-        if not hits:
+        if not groups:
             break
-        for no, nm in hits:
-            nm = nm.strip()
+        for g in groups:
+            nm = g["name"].strip()
             for ut, (kws, excl) in THEMES.items():
                 if any(k in nm for k in kws) and not any(x in nm for x in excl):
-                    found.setdefault(no, (nm, set()))[1].add(ut)
+                    found.setdefault(g["no"], (nm, set()))[1].add(ut)
     members, matched = {}, {}
     for no, (nm, uts) in found.items():
-        try:
-            r = requests.get(f"https://finance.naver.com/sise/sise_group_detail.naver?type=theme&no={no}",
-                             headers=UA, timeout=10)
-            r.encoding = "euc-kr"
-        except Exception as e:
-            print("테마 상세 오류:", nm, e, file=sys.stderr)
-            continue
-        codes = set(re.findall(r'/item/main\.naver\?code=(\d{6})', r.text))
+        codes = []
+        for page in range(1, 5):
+            try:
+                st = requests.get(f"https://m.stock.naver.com/api/stocks/theme/{no}?page={page}&pageSize=100",
+                                  headers=UA, timeout=10).json().get("stocks", [])
+            except Exception as e:
+                print("테마 상세 오류:", nm, e, file=sys.stderr)
+                break
+            codes += [x["itemCode"] for x in st]
+            if len(st) < 100:
+                break
         for ut in uts:
             matched.setdefault(ut, []).append(nm)
         for c in codes:
