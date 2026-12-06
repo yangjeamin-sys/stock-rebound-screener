@@ -1,13 +1,15 @@
-import requests, re, sys
-sys.path.insert(0, '.')
-import screener as S
-UA = S.UA
-r = requests.get("https://finance.naver.com/sise/theme.naver?&page=1", headers=UA, timeout=10)
-print("THEME status", r.status_code, len(r.text)); r.encoding = "euc-kr"
-i = r.text.find("sise_group_detail"); print(repr(r.text[i-200:i+300]))
-for sym in ("KOSPI", "005930"):
-    t = requests.get(f"https://fchart.stock.naver.com/sise.nhn?symbol={sym}&timeframe=minute&count=3000&requestType=0", headers=UA, timeout=10).text
-    items = re.findall(r'data="([^"]+)"', t); print("MIN", sym, len(items), items[:2], items[-2:])
-s = S.intraday_15m("KOSPI"); print("15m", None if s is None else (len(s), s.tail(3)))
-d = S.daily_ohlcv("416180"); print(d.tail(3)); print(S.rebound_metrics(d))
-k = S.daily_ohlcv("KOSPI"); print(k.tail(3))
+import requests, re
+UA = {"User-Agent": "Mozilla/5.0"}
+r = requests.get("https://finance.naver.com/sise/theme.naver?&page=1", headers=UA, timeout=10); r.encoding = "euc-kr"
+t = r.text
+for kw in ("type=theme", "group_detail", "no="):
+    i = t.find(kw); print(kw, i, repr(t[max(0,i-300):i+200]) if i >= 0 else "")
+print(re.findall(r'href="([^"]*theme[^"]*)"', t)[:10])
+for u in ["https://api.stock.naver.com/chart/domestic/index/KOSPI/minute?startDateTime=202612010900&endDateTime=202612041530",
+          "https://api.stock.naver.com/chart/domestic/index/KOSPI/minute",
+          "https://fchart.stock.naver.com/sise.nhn?symbol=KOSPI&timeframe=minute&count=500&requestType=0",
+          "https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI"]:
+    try:
+        x = requests.get(u, headers=UA, timeout=10); print("URL", u, x.status_code, repr(x.text[:300]), repr(x.text[-200:]))
+    except Exception as e: print(u, e)
+m = requests.get("https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=5", headers=UA, timeout=10); print("MTHEME", m.status_code, m.text[:600])
