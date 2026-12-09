@@ -29,7 +29,7 @@ jobs:
           fi
       - uses: actions/setup-python@v5
         if: steps.check.outputs.skip != '1'
-        with: { python-version: "3.12", cache: pip }
+        with: { python-version: "3.12" }
       - if: steps.check.outputs.skip != '1'
         run: pip install pandas requests pykrx tabulate
       - if: steps.check.outputs.skip != '1'
