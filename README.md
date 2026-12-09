@@ -1,12 +1,19 @@
 # 급등 후보 종목 스크리너
 
-3개월 이상 하락한 종목 중 일목균형표 후행스팬이 2~4거래일 뒤 주가선 돌파가 예상되고(3일 우선),
-당일 거래량 > 60일 평균 또는 10/30일 평균거래량 골든크로스가 나왔으며,
-Williams Acc/Dist 가 EMA50 아래(음의 구름)에서 5거래일 이내 상향 돌파(양의 구름 전환)가 예상되는 종목 중
-시가총액 1000억원 이상인 종목 15개를 찾습니다.
+시가총액 1000억원 이상 코스피·코스닥 종목 중 아래 조건을 차례로 통과한 종목을 찾고, 매수 최적 4종목을 고릅니다.
 
-- 매주 평일 15:35 KST GitHub Actions 자동 실행 (`.github/workflows/daily.yml`)
-- 결과: `reports/latest.json`, `reports/screener_<날짜>.csv|md|html`
+1. 최근 7거래일 지수 대비 강세: 7일 수익률이 코스피·코스닥보다 모두 높고, 소속 지수보다 강한 일봉이 7일 중 4일 이상
+2. 일목균형표 후행스팬(26일)이 26일 전 주가선 아래에 있고, 주가가 지금 수준이면 2~4거래일 뒤 돌파 (3일 우선)
+3. 당일 거래량 > 60일 평균 거래량, 또는 10일/30일 평균거래량 골든크로스(최근 3일 내)
+4. Williams Acc/Dist 가 EMA50 아래(음의 구름)이고 간격이 좁아지는 속도로 5거래일 이내 상향 돌파 예상
+5. 통과 종목을 점수(후행스팬 3일 근접도, WAD 돌파 임박도, 지수 대비 초과수익, 거래량 배수의 순위 평균)로 정렬해 상위 4개 선별
+
+표기: 통과 종목이 4개 이하면 통과 종목만, 넘치면 4개 + 괄호 안에 넘치는 종목 수 (예: `A, B, C, D (3)`)
+
+- 평일 장 마감 후 GitHub Actions 자동 실행, 16시 KST 리포트 (`.github/workflows/daily.yml`)
+  - 예약 실행이 늦게 시작되는 경우가 많아 15:35~16:10 사이 여러 번 예약하고, 이미 오늘 리포트가 있으면 건너뜀
+  - 즉시 실행: Actions 탭에서 `Run workflow` 또는 `POST /repos/{owner}/{repo}/actions/workflows/daily.yml/dispatches`
+- 결과: `reports/status.json`(단계별 통과 수, 오늘의 종목 요약), `reports/latest.json`, `reports/screener_<날짜>.md|csv|html`
 - 로컬 실행: `pip install pandas requests pykrx tabulate && python screener.py`
 
 투자 권유가 아닙니다.
