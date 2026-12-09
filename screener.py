@@ -13,9 +13,11 @@
  4) Williams Acc/Dist(WAD) 와 그 50일 지수이동평균(EMA50) 사이 구름이 음(WAD<EMA50)에서 양으로 바뀌기 직전:
     오늘 WAD 가 아직 EMA50 아래이고, 간격이 좁아지는 중이며,
     최근 3일 평균 속도로 WAD_CROSS_MAX 거래일 이내에 EMA50 을 상향 돌파할 것으로 추정
- 5) 통과 종목 중 매수 최적 4종목 선별 (점수 = 아래 4개 순위의 평균)
-    - 후행스팬 돌파예상일이 3일에 가까울수록 / WAD 돌파예상일이 짧을수록
-    - 7일 지수 대비 초과수익이 클수록 / 당일 거래량(60일 평균 대비)이 클수록
+ 5) 래리 윌리엄스 지표로 현재가 매수 최적 4종목 선별 (점수 = 아래 3개 순위의 평균, 낮을수록 우선)
+    - Williams %R(14): 낮을수록(최근 14일 범위의 바닥에 가까울수록) 현재가가 싸게 사는 자리
+    - %R 3일 변화: 바닥에서 고개를 드는 중일수록 우선
+    - Ultimate Oscillator(7,14,28) 3일 변화: 매수세가 붙는 중일수록 우선
+    - 과열(%R > -20 또는 UO > 70)이면 현재가 매수 부적합으로 보고 순위를 뒤로 미룸
 표기: 통과 종목이 4개 이하면 통과한 종목만, 5개 이상이면 4개 + 괄호 안에 넘치는 종목 수
 
 데이터: 네이버 금융 일봉(fchart.stock.naver.com), 종목·시총(m.stock.naver.com, 실패 시 pykrx)
@@ -168,7 +170,17 @@ def evaluate(df, idx):
     wad_days = -gap.iloc[-1] / speed
     if wad_days > WAD_CROSS_MAX:
         return 3, None
+    # 5) 래리 윌리엄스 지표 (순위 계산용)
+    hh, ll = h.rolling(14).max(), l.rolling(14).min()
+    wr = (hh - c) / (hh - ll) * -100
+    bp, tr = c - trl, trh - trl
+    avg = lambda n: bp.rolling(n).sum() / tr.rolling(n).sum()
+    uo = 100 * (4 * avg(7) + 2 * avg(14) + avg(28)) / 7
     m.update({"WAD 돌파예상(일)": round(float(wad_days), 1),
+              "Williams %R": round(float(wr.iloc[-1]), 1),
+              "%R 3일변화": round(float(wr.iloc[-1] - wr.iloc[-4]), 1),
+              "UO": round(float(uo.iloc[-1]), 1),
+              "UO 3일변화": round(float(uo.iloc[-1] - uo.iloc[-4]), 1),
               "종가": int(now), "기준일": df.index[-1].strftime("%Y-%m-%d")})
     return 4, m
 
@@ -183,14 +195,15 @@ def index_info():
 
 
 def pick_best(res):
-    """매수 최적 순위: 4개 기준 순위 평균이 낮을수록 우선"""
+    """래리 윌리엄스 지표로 현재가 매수 최적 순위 (점수 낮을수록 우선, 과열 종목은 뒤로)"""
     rk = pd.concat([
-        (res["후행스팬 돌파예상(일)"] - TARGET_DAYS).abs().rank(),
-        res["WAD 돌파예상(일)"].rank(),
-        res["지수대비 초과(%p)"].rank(ascending=False),
-        res["거래량/60일평균"].rank(ascending=False),
+        res["Williams %R"].rank(),
+        res["%R 3일변화"].rank(ascending=False),
+        res["UO 3일변화"].rank(ascending=False),
     ], axis=1).mean(axis=1)
-    res = res.assign(점수=rk.round(2)).sort_values(["점수", "지수대비 초과(%p)"], ascending=[True, False])
+    hot = (res["Williams %R"] > -20) | (res["UO"] > 70)
+    res = res.assign(점수=rk.round(2), 과열=hot.map({True: "O", False: ""}))
+    res = res.sort_values(["과열", "점수", "Williams %R"], ascending=[True, True, True])
     return res.reset_index(drop=True).rename(lambda i: i + 1)
 
 
