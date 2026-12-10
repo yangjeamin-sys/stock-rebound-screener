@@ -4,21 +4,13 @@
 
 조건 (위에서부터 차례로 걸러냄)
  0) 시가총액 1000억원 미만, 당일 거래대금 30억원 미만 제외 (스팩/ETN/리츠/우선주 제외)
- 1) 지수 대비 강세: 최근 7거래일 동안
-    - 7일 누적 수익률이 코스피와 코스닥 7일 누적 수익률보다 모두 높고
-    - 일봉 기준으로 소속 시장 지수보다 많이 오른(덜 내린) 날이 7일 중 4일 이상
- 2) 일목균형표 후행스팬(오늘 종가를 26일 뒤로 그린 선)이 아직 26일 전 주가선 아래에 있으나,
-    주가가 오늘 수준을 유지하면 2~4거래일 뒤 주가선을 뚫는 상태 (3일에 가까울수록 우선)
- 3) 거래량: 오늘 거래량 > 60일 평균 거래량  또는  10일 평균거래량이 30일 평균거래량을 최근 3일 내 골든크로스
- 4) Williams Acc/Dist(WAD) 와 그 50일 지수이동평균(EMA50) 사이 구름이 음(WAD<EMA50)에서 양으로 바뀌기 직전:
-    오늘 WAD 가 아직 EMA50 아래이고, 간격이 좁아지는 중이며,
-    최근 3일 평균 속도로 WAD_CROSS_MAX 거래일 이내에 EMA50 을 상향 돌파할 것으로 추정
- 5) Volume OSC(단기7, 장기14): 최근 7거래일 중 5일 이상 일봉 등락과 Volume OSC 증감이 같은 방향
- 6) 래리 윌리엄스 지표로 현재가 매수 최적 4종목 선별 (점수 = 아래 3개 순위의 평균, 낮을수록 우선)
-    - Williams %R(14): 낮을수록(최근 14일 범위의 바닥에 가까울수록) 현재가가 싸게 사는 자리
-    - %R 3일 변화: 바닥에서 고개를 드는 중일수록 우선
-    - Ultimate Oscillator(7,14,28) 3일 변화: 매수세가 붙는 중일수록 우선
-    - 과열(%R > -20 또는 UO > 70)이면 현재가 매수 부적합으로 보고 순위를 뒤로 미룸
+ 1) 최근 7거래일 지수 대비 강세 (7일 누적 수익률 > 코스피·코스닥, 지수보다 강한 일봉 7일 중 4일 이상)
+ 2) Volume OSC(7,14): 최근 7거래일 중 5일 이상 일봉 등락과 Volume OSC 증감이 같은 방향
+ 3) Williams A/D 와 EMA50 구름이 음->양 전환 직전(5거래일 이내 예상) 이거나 양의 구름 확장 중
+ 4) 오늘 거래량 > 60일 평균  또는  10일/30일 평균거래량 최근 3일 내 골든크로스
+ 5) 이평선 5>20>60>120 정배열이 된 지 10거래일 이내(정배열 초입)
+ 6) 일목 후행스팬이 26일 전 주가선을 2~4거래일 뒤 돌파 예상
+ 7) 래리 윌리엄스 지표(%R, %R 3일변화, UO 3일변화)로 현재가 매수 최적 4종목 (과열은 뒤로)
 표기: 통과 종목이 4개 이하면 통과한 종목만, 5개 이상이면 4개 + 괄호 안에 넘치는 종목 수
 
 데이터: 네이버 금융 일봉(fchart.stock.naver.com), 종목·시총(m.stock.naver.com, 실패 시 pykrx)
@@ -44,7 +36,8 @@ WAD_CROSS_MAX = 5          # WAD 가 EMA50 을 이 거래일 이내 상향 돌�
 MIN_MCAP_EOK = 1000        # 시가총액 1000억원 미만 제외
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 KST = dt.timezone(dt.timedelta(hours=9))
-STAGES = ["1_지수대비강세", "2_후행스팬", "3_거래량", "4_WAD", "5_VolumeOSC"]
+STAGES = ["1_지수대비강세", "2_VolumeOSC", "3_WAD", "4_거래량", "5_정배열초입", "6_후행스팬"]
+ALIGN_MAX_DAYS = 10        # 정배열이 된 지 10거래일 이내 = 초입
 
 
 # ---------------- 데이터 수집 ----------------
@@ -111,7 +104,7 @@ def daily_ohlcv(symbol, count=300):
 
 # ---------------- 조건 계산 ----------------
 def evaluate(df, idx):
-    """조건을 차례로 계산. (통과한 마지막 단계 번호 0~5, 지표 dict) 반환. 5 = 전체 통과"""
+    """조건을 차례로 계산. (통과한 마지막 단계 번호 0~6, 지표 dict) 반환. 6 = 전체 통과"""
     if df is None or len(df) < 130:
         return 0, None
     df = df.dropna()
@@ -119,7 +112,6 @@ def evaluate(df, idx):
     if c.iloc[-1] * v.iloc[-1] < MIN_TURNOVER or v.iloc[-1] == 0:
         return 0, None
     own = idx["own"]
-    # 지수와 같은 날짜로 맞춤 (거래정지 등으로 최근 일봉이 없으면 제외)
     if df.index[-1] != own.index[-1]:
         return 0, None
     now = c.iloc[-1]
@@ -136,66 +128,80 @@ def evaluate(df, idx):
          "지수대비 초과(%p)": round(float(excess) * 100, 2),
          "강한일봉(7일중)": win_days}
 
-    # 2) 후행스팬 돌파 2~4일 전: 후행스팬(t)=close[t], 비교 주가선=close[t-26]
-    #    k일 뒤에는 비교 대상이 close[t-26+k] -> 주가가 그대로면 처음 넘는 k
-    ref_today = c.iloc[-27]
-    if now > ref_today:                     # 이미 돌파 -> 제외
+    # 2) Volume OSC(7,14): 최근 7거래일 일봉 방향과 Volume OSC 방향이 같은(정방향)
+    es, el = v.ewm(span=VOSC_SHORT, adjust=False).mean(), v.ewm(span=VOSC_LONG, adjust=False).mean()
+    vosc = (es - el) / el * 100
+    dp, dv = c.diff().iloc[-RS_DAYS:], vosc.diff().iloc[-RS_DAYS:]
+    match = int((((dp > 0) & (dv > 0)) | ((dp < 0) & (dv < 0))).sum())
+    if match < VOSC_MIN_MATCH:
         return 1, None
-    days_to_cross = next((k for k in range(1, MAX_DAYS + 1) if now > c.iloc[-27 + k]), None)
-    if days_to_cross is None or not (MIN_DAYS <= days_to_cross <= MAX_DAYS):
-        return 1, None
-    m.update({"후행스팬 괴리(%)": round(float(now / ref_today - 1) * 100, 2),
-              "후행스팬 돌파예상(일)": days_to_cross})
+    m.update({"VolumeOSC": round(float(vosc.iloc[-1]), 1), "VOSC 정방향(7일중)": match})
 
-    # 3) 거래량
-    vol60 = v.iloc[-61:-1].mean()
-    vol_ratio60 = v.iloc[-1] / vol60 if vol60 else 0
-    ma10, ma30 = v.rolling(10).mean(), v.rolling(30).mean()
-    diff = (ma10 - ma30).iloc[-4:]
-    golden = bool((diff.iloc[:-1] <= 0).any() and diff.iloc[-1] > 0)
-    if not (vol_ratio60 > 1 or golden):
-        return 2, None
-    m.update({"거래량/60일평균": round(float(vol_ratio60), 2),
-              "거래량 골든크로스": "O" if golden else ""})
-
-    # 4) Williams A/D 가 EMA50 상향 돌파 직전 (음의 구름 -> 양의 구름)
+    # 3) Williams A/D vs EMA50: 음->양 구름 전환 직전 또는 양의 구름 확장 중
     pc = c.shift(1)
     trh = pd.concat([h, pc], axis=1).max(axis=1)
     trl = pd.concat([l, pc], axis=1).min(axis=1)
     ad = (c - trl).where(c > pc, (c - trh).where(c < pc, 0.0)).fillna(0.0)
     wad = ad.cumsum()
     gap = wad - wad.ewm(span=WAD_EMA, adjust=False).mean()   # 음수 = 음의 구름
-    if gap.iloc[-1] >= 0:
-        return 3, None
     speed = (gap.iloc[-1] - gap.iloc[-4]) / 3
-    if speed <= 0 or gap.iloc[-1] <= gap.iloc[-2]:
+    if gap.iloc[-1] < 0:
+        if speed <= 0 or gap.iloc[-1] <= gap.iloc[-2] or -gap.iloc[-1] / speed > WAD_CROSS_MAX:
+            return 2, None
+        wad_state = f"전환직전({-gap.iloc[-1] / speed:.1f}일)"
+    else:
+        if not (speed > 0 and gap.iloc[-1] > gap.iloc[-2]):
+            return 2, None
+        wad_state = "양의구름 확장"
+    m["WAD"] = wad_state
+
+    # 4) 거래량
+    vol60 = v.iloc[-61:-1].mean()
+    vol_ratio60 = v.iloc[-1] / vol60 if vol60 else 0
+    ma10, ma30 = v.rolling(10).mean(), v.rolling(30).mean()
+    diff = (ma10 - ma30).iloc[-4:]
+    golden = bool((diff.iloc[:-1] <= 0).any() and diff.iloc[-1] > 0)
+    if not (vol_ratio60 > 1 or golden):
         return 3, None
-    wad_days = -gap.iloc[-1] / speed
-    if wad_days > WAD_CROSS_MAX:
-        return 3, None
-    # 5) Volume OSC(7,14): 최근 7거래일 일봉 방향과 Volume OSC 방향이 같은(정방향) 종목
-    es, el = v.ewm(span=VOSC_SHORT, adjust=False).mean(), v.ewm(span=VOSC_LONG, adjust=False).mean()
-    vosc = (es - el) / el * 100
-    dp = c.diff().iloc[-RS_DAYS:]
-    dv = vosc.diff().iloc[-RS_DAYS:]
-    match = int(((dp > 0) & (dv > 0) | (dp < 0) & (dv < 0)).sum())
-    if match < VOSC_MIN_MATCH:
+    m.update({"거래량/60일평균": round(float(vol_ratio60), 2),
+              "거래량 골든크로스": "O" if golden else ""})
+
+    # 5) 이평선 5>20>60>120 정배열 초입: 오늘 정배열이고, 정배열이 된 지 ALIGN_MAX_DAYS 거래일 이내
+    ma = {n: c.rolling(n).mean() for n in (5, 20, 60, 120)}
+    aligned = (ma[5] > ma[20]) & (ma[20] > ma[60]) & (ma[60] > ma[120])
+    if not aligned.iloc[-1]:
         return 4, None
-    # 6) 래리 윌리엄스 지표 (순위 계산용)
+    run_len = 0
+    for x in aligned.iloc[::-1]:
+        if not x:
+            break
+        run_len += 1
+    if run_len > ALIGN_MAX_DAYS:
+        return 4, None
+    m["정배열(일째)"] = run_len
+
+    # 6) 후행스팬 돌파 2~4일 전: 후행스팬(t)=close[t], 비교 주가선=close[t-26]
+    ref_today = c.iloc[-27]
+    if now > ref_today:
+        return 5, None
+    days_to_cross = next((k for k in range(1, MAX_DAYS + 1) if now > c.iloc[-27 + k]), None)
+    if days_to_cross is None or not (MIN_DAYS <= days_to_cross <= MAX_DAYS):
+        return 5, None
+    m.update({"후행스팬 괴리(%)": round(float(now / ref_today - 1) * 100, 2),
+              "후행스팬 돌파예상(일)": days_to_cross})
+
+    # 7) 래리 윌리엄스 지표 (순위 계산용)
     hh, ll = h.rolling(14).max(), l.rolling(14).min()
     wr = (hh - c) / (hh - ll) * -100
     bp, tr = c - trl, trh - trl
     avg = lambda n: bp.rolling(n).sum() / tr.rolling(n).sum()
     uo = 100 * (4 * avg(7) + 2 * avg(14) + avg(28)) / 7
-    m.update({"WAD 돌파예상(일)": round(float(wad_days), 1),
-              "VolumeOSC": round(float(vosc.iloc[-1]), 1),
-              "VOSC 정방향(7일중)": match,
-              "Williams %R": round(float(wr.iloc[-1]), 1),
+    m.update({"Williams %R": round(float(wr.iloc[-1]), 1),
               "%R 3일변화": round(float(wr.iloc[-1] - wr.iloc[-4]), 1),
               "UO": round(float(uo.iloc[-1]), 1),
               "UO 3일변화": round(float(uo.iloc[-1] - uo.iloc[-4]), 1),
               "종가": int(now), "기준일": df.index[-1].strftime("%Y-%m-%d")})
-    return 5, m
+    return 6, m
 
 
 def index_info():
@@ -287,9 +293,9 @@ def save(res, day, status):
              f"코스닥 {status['index_7d_pct']['KOSDAQ']}%", "",
              "| 단계 | 통과 종목 수 |", "|---|---:|"]
     labels = {"0_시총1000억이상": "시총 1000억 이상", "1_지수대비강세": "1) 7거래일 지수 대비 강세",
-              "2_후행스팬": "2) 후행스팬 돌파 2~4일 전", "3_거래량": "3) 거래량 조건",
-              "4_WAD": "4) WAD 양의 구름 전환 직전",
-              "5_VolumeOSC": "5) Volume OSC(7,14) 정방향"}
+              "2_VolumeOSC": "2) Volume OSC(7,14) 정방향", "3_WAD": "3) WAD 양전환 직전/양의 구름 확장",
+              "4_거래량": "4) 거래량 조건", "5_정배열초입": "5) 이평 5·20·60·120 정배열 초입",
+              "6_후행스팬": "6) 후행스팬 돌파 2~4일 전"}
     lines += [f"| {labels[k]} | {n} |" for k, n in f.items()]
     if not res.empty:
         try:
