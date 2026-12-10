@@ -9,7 +9,7 @@
  3) Williams A/D 와 EMA50 구름이 음->양 전환 직전(5거래일 이내 예상) 이거나 양의 구름 확장 중
  4) 오늘 거래량 > 60일 평균  또는  10일/30일 평균거래량 최근 3일 내 골든크로스
  5) 이평선 5>20>60>120 정배열이 된 지 10거래일 이내(정배열 초입)
- 6) 래리 윌리엄스 지표(%R, %R 3일변화, UO 3일변화)로 현재가 매수 최적 4종목 (과열은 뒤로)
+ 6) 래리 윌리엄스 지표(%R, %R 3일변화, UO 3일변화)로 현재가 매수 최적 4종목 (과열은 뒤로), 그중 1위를 최적 1종목으로
 표기: 통과 종목이 4개 이하면 통과한 종목만, 5개 이상이면 4개 + 괄호 안에 넘치는 종목 수
 
 데이터: 네이버 금융 일봉(fchart.stock.naver.com), 종목·시총(m.stock.naver.com, 실패 시 pykrx)
@@ -261,6 +261,7 @@ def run():
     status = {"run_at": dt.datetime.now(dt.timezone.utc).isoformat(), "date": day,
               "scanned": int(scanned), "funnel": funnel, "hits": int(len(res)),
               "picks": [] if res.empty else res["종목명"].head(PICK_N).tolist(), "summary": line,
+              "best": None if res.empty else res["종목명"].iloc[0],
               "index_7d_pct": {"KOSPI": round(idx["KOSPI7"] * 100, 2),
                                "KOSDAQ": round(idx["KOSDAQ7"] * 100, 2)}}
     save(res, day, status)
@@ -276,6 +277,7 @@ def save(res, day, status):
     f = status["funnel"]
     lines = [f"# 급등 후보 ({day})", "",
              f"**오늘의 종목: {status['summary']}**", "",
+             f"**최적 1종목: {status['best'] or '없음'}**", "",
              f"지수 7일 수익률: 코스피 {status['index_7d_pct']['KOSPI']}%, "
              f"코스닥 {status['index_7d_pct']['KOSDAQ']}%", "",
              "| 단계 | 통과 종목 수 |", "|---|---:|"]
