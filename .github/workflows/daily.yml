@@ -1,23 +1,44 @@
 name: daily-screener
 on:
   schedule:
-    - cron: "35 6 * * 1-5"  # 매주 평일 15:35 KST (06:35 UTC, 장 마감 직후) -> 16시 전 리포트
-  workflow_dispatch: {}
+    # 장 마감(15:30 KST) 후 여러 번 예약. GitHub 예약 실행은 1시간 이상 늦게 시작되는 일이 잦아서
+    # 여러 시각에 걸어 두고, 오늘 리포트가 이미 있으면 건너뜀.
+    - cron: "35 6 * * 1-5"   # 15:35 KST
+    - cron: "45 6 * * 1-5"   # 15:45 KST
+    - cron: "52 6 * * 1-5"   # 15:52 KST
+    - cron: "10 7 * * 1-5"   # 16:10 KST (백업)
+  workflow_dispatch:         # 16시 예약 작업 등 외부에서 즉시 실행할 때 사용 (늦게 시작되지 않음)
 permissions:
   contents: write
+concurrency:
+  group: daily-screener
+  cancel-in-progress: false
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: skip if today's report exists
+        id: check
+        run: |
+          today=$(TZ=Asia/Seoul date +%F)
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && grep -q "\"date\": \"$today\"" reports/status.json 2>/dev/null \
+             && grep -q "\"run_at\": \"$(date -u +%F)" reports/status.json; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"; echo "오늘 리포트가 이미 있어 건너뜀"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.check.outputs.skip != '1'
         with: { python-version: "3.12" }
-      - run: pip install pandas requests pykrx tabulate
-      - run: python screener.py
+      - if: steps.check.outputs.skip != '1'
+        run: pip install pandas requests pykrx tabulate
+      - if: steps.check.outputs.skip != '1'
+        run: python screener.py
       - name: commit reports
+        if: steps.check.outputs.skip != '1'
         run: |
           git config user.name "screener-bot"
           git config user.email "screener-bot@users.noreply.github.com"
           git add reports
-          git commit -m "report $(date -u +%F)" || echo "no changes"
-          git push
+          git commit -m "report $(TZ=Asia/Seoul date +%F)" || { echo "no changes"; exit 0; }
+          for i in 1 2 3; do git pull --rebase -q && git push && break; sleep 5; done
