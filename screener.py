@@ -37,6 +37,7 @@ MIN_MCAP_EOK = 1000        # 시가총액 1000억원 미만 제외
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 KST = dt.timezone(dt.timedelta(hours=9))
 STAGES = ["1_지수대비강세", "2_VolumeOSC", "3_WAD", "4_거래량", "5_정배열초입", "6_후행스팬"]
+SKIP_CHIKOU = os.environ.get("SKIP_CHIKOU") == "1"  # 6단계(후행스팬) 건너뛰기
 ALIGN_MAX_DAYS = 10        # 정배열이 된 지 10거래일 이내 = 초입
 
 
@@ -182,10 +183,9 @@ def evaluate(df, idx):
 
     # 6) 후행스팬 돌파 2~4일 전: 후행스팬(t)=close[t], 비교 주가선=close[t-26]
     ref_today = c.iloc[-27]
-    if now > ref_today:
-        return 5, None
-    days_to_cross = next((k for k in range(1, MAX_DAYS + 1) if now > c.iloc[-27 + k]), None)
-    if days_to_cross is None or not (MIN_DAYS <= days_to_cross <= MAX_DAYS):
+    days_to_cross = None if now > ref_today else next(
+        (k for k in range(1, MAX_DAYS + 1) if now > c.iloc[-27 + k]), None)
+    if not SKIP_CHIKOU and (days_to_cross is None or not (MIN_DAYS <= days_to_cross <= MAX_DAYS)):
         return 5, None
     m.update({"후행스팬 괴리(%)": round(float(now / ref_today - 1) * 100, 2),
               "후행스팬 돌파예상(일)": days_to_cross})
