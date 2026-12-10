@@ -3,7 +3,7 @@
 급등 후보 종목 스크리너 (매일 장 마감 후 실행, 16시 KST 리포트)
 
 조건 (위에서부터 차례로 걸러냄)
- 0) 시가총액 1000억원 미만 제외 (스팩/ETN/리츠/우선주 제외)
+ 0) 시가총액 1000억원 미만, 당일 거래대금 30억원 미만 제외 (스팩/ETN/리츠/우선주 제외)
  1) 지수 대비 강세: 최근 7거래일 동안
     - 7일 누적 수익률이 코스피와 코스닥 7일 누적 수익률보다 모두 높고
     - 일봉 기준으로 소속 시장 지수보다 많이 오른(덜 내린) 날이 7일 중 4일 이상
@@ -13,7 +13,8 @@
  4) Williams Acc/Dist(WAD) 와 그 50일 지수이동평균(EMA50) 사이 구름이 음(WAD<EMA50)에서 양으로 바뀌기 직전:
     오늘 WAD 가 아직 EMA50 아래이고, 간격이 좁아지는 중이며,
     최근 3일 평균 속도로 WAD_CROSS_MAX 거래일 이내에 EMA50 을 상향 돌파할 것으로 추정
- 5) 래리 윌리엄스 지표로 현재가 매수 최적 4종목 선별 (점수 = 아래 3개 순위의 평균, 낮을수록 우선)
+ 5) Volume OSC(단기7, 장기14): 최근 7거래일 중 5일 이상 일봉 등락과 Volume OSC 증감이 같은 방향
+ 6) 래리 윌리엄스 지표로 현재가 매수 최적 4종목 선별 (점수 = 아래 3개 순위의 평균, 낮을수록 우선)
     - Williams %R(14): 낮을수록(최근 14일 범위의 바닥에 가까울수록) 현재가가 싸게 사는 자리
     - %R 3일 변화: 바닥에서 고개를 드는 중일수록 우선
     - Ultimate Oscillator(7,14,28) 3일 변화: 매수세가 붙는 중일수록 우선
@@ -35,13 +36,15 @@ RS_DAYS = 7                # 지수 대비 강세 비교 기간(거래일)
 RS_MIN_WIN_DAYS = 4        # 7일 중 지수보다 강한 일봉 최소 일수
 TARGET_DAYS = 3            # 후행스팬 돌파까지 남은 일수 목표
 MIN_DAYS, MAX_DAYS = 2, 4  # 2~4거래일 뒤 돌파 예상
-MIN_TURNOVER = 3e8         # 20일 평균 거래대금 3억원 미만 제외
+MIN_TURNOVER = 30e8        # 일거래대금(당일) 30억원 미만 제외
+VOSC_SHORT, VOSC_LONG = 7, 14  # Volume OSC 단기/장기
+VOSC_MIN_MATCH = 5         # 최근 7일 중 일봉과 Volume OSC 가 같은 방향인 최소 일수
 WAD_EMA = 50               # Williams A/D 지수이동평균 기간
 WAD_CROSS_MAX = 5          # WAD 가 EMA50 을 이 거래일 이내 상향 돌파 예상
 MIN_MCAP_EOK = 1000        # 시가총액 1000억원 미만 제외
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 KST = dt.timezone(dt.timedelta(hours=9))
-STAGES = ["1_지수대비강세", "2_후행스팬", "3_거래량", "4_WAD"]
+STAGES = ["1_지수대비강세", "2_후행스팬", "3_거래량", "4_WAD", "5_VolumeOSC"]
 
 
 # ---------------- 데이터 수집 ----------------
@@ -108,12 +111,12 @@ def daily_ohlcv(symbol, count=300):
 
 # ---------------- 조건 계산 ----------------
 def evaluate(df, idx):
-    """조건을 차례로 계산. (통과한 마지막 단계 번호 0~4, 지표 dict) 반환. 4 = 전체 통과"""
+    """조건을 차례로 계산. (통과한 마지막 단계 번호 0~5, 지표 dict) 반환. 5 = 전체 통과"""
     if df is None or len(df) < 130:
         return 0, None
     df = df.dropna()
     c, v, h, l = df["close"], df["volume"], df["high"], df["low"]
-    if (c.iloc[-20:] * v.iloc[-20:]).mean() < MIN_TURNOVER or v.iloc[-1] == 0:
+    if c.iloc[-1] * v.iloc[-1] < MIN_TURNOVER or v.iloc[-1] == 0:
         return 0, None
     own = idx["own"]
     # 지수와 같은 날짜로 맞춤 (거래정지 등으로 최근 일봉이 없으면 제외)
@@ -170,19 +173,29 @@ def evaluate(df, idx):
     wad_days = -gap.iloc[-1] / speed
     if wad_days > WAD_CROSS_MAX:
         return 3, None
-    # 5) 래리 윌리엄스 지표 (순위 계산용)
+    # 5) Volume OSC(7,14): 최근 7거래일 일봉 방향과 Volume OSC 방향이 같은(정방향) 종목
+    es, el = v.ewm(span=VOSC_SHORT, adjust=False).mean(), v.ewm(span=VOSC_LONG, adjust=False).mean()
+    vosc = (es - el) / el * 100
+    dp = c.diff().iloc[-RS_DAYS:]
+    dv = vosc.diff().iloc[-RS_DAYS:]
+    match = int(((dp > 0) & (dv > 0) | (dp < 0) & (dv < 0)).sum())
+    if match < VOSC_MIN_MATCH:
+        return 4, None
+    # 6) 래리 윌리엄스 지표 (순위 계산용)
     hh, ll = h.rolling(14).max(), l.rolling(14).min()
     wr = (hh - c) / (hh - ll) * -100
     bp, tr = c - trl, trh - trl
     avg = lambda n: bp.rolling(n).sum() / tr.rolling(n).sum()
     uo = 100 * (4 * avg(7) + 2 * avg(14) + avg(28)) / 7
     m.update({"WAD 돌파예상(일)": round(float(wad_days), 1),
+              "VolumeOSC": round(float(vosc.iloc[-1]), 1),
+              "VOSC 정방향(7일중)": match,
               "Williams %R": round(float(wr.iloc[-1]), 1),
               "%R 3일변화": round(float(wr.iloc[-1] - wr.iloc[-4]), 1),
               "UO": round(float(uo.iloc[-1]), 1),
               "UO 3일변화": round(float(uo.iloc[-1] - uo.iloc[-4]), 1),
               "종가": int(now), "기준일": df.index[-1].strftime("%Y-%m-%d")})
-    return 4, m
+    return 5, m
 
 
 def index_info():
@@ -244,7 +257,7 @@ def run():
     with ThreadPoolExecutor(max_workers=8) as ex:
         out = list(ex.map(work, tickers.itertuples()))
 
-    funnel = {"0_시총1000억이상": int(len(tickers))}
+    funnel = {"0_시총1000억이상": int(len(tickers))}  # 거래대금 30억 필터는 1단계에 포함
     for i, name in enumerate(STAGES, start=1):
         funnel[name] = sum(1 for s, _ in out if s >= i)
     res = pd.DataFrame([m for _, m in out if m])
@@ -275,7 +288,8 @@ def save(res, day, status):
              "| 단계 | 통과 종목 수 |", "|---|---:|"]
     labels = {"0_시총1000억이상": "시총 1000억 이상", "1_지수대비강세": "1) 7거래일 지수 대비 강세",
               "2_후행스팬": "2) 후행스팬 돌파 2~4일 전", "3_거래량": "3) 거래량 조건",
-              "4_WAD": "4) WAD 양의 구름 전환 직전"}
+              "4_WAD": "4) WAD 양의 구름 전환 직전",
+              "5_VolumeOSC": "5) Volume OSC(7,14) 정방향"}
     lines += [f"| {labels[k]} | {n} |" for k, n in f.items()]
     if not res.empty:
         try:
