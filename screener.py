@@ -9,8 +9,7 @@
  3) Williams A/D 와 EMA50 구름이 음->양 전환 직전(5거래일 이내 예상) 이거나 양의 구름 확장 중
  4) 오늘 거래량 > 60일 평균  또는  10일/30일 평균거래량 최근 3일 내 골든크로스
  5) 이평선 5>20>60>120 정배열이 된 지 10거래일 이내(정배열 초입)
- 6) 일목 후행스팬이 26일 전 주가선을 2~4거래일 뒤 돌파 예상
- 7) 래리 윌리엄스 지표(%R, %R 3일변화, UO 3일변화)로 현재가 매수 최적 4종목 (과열은 뒤로)
+ 6) 래리 윌리엄스 지표(%R, %R 3일변화, UO 3일변화)로 현재가 매수 최적 4종목 (과열은 뒤로)
 표기: 통과 종목이 4개 이하면 통과한 종목만, 5개 이상이면 4개 + 괄호 안에 넘치는 종목 수
 
 데이터: 네이버 금융 일봉(fchart.stock.naver.com), 종목·시총(m.stock.naver.com, 실패 시 pykrx)
@@ -26,8 +25,6 @@ UA = {"User-Agent": "Mozilla/5.0"}
 PICK_N = 4                 # 최종 선별 종목 수
 RS_DAYS = 7                # 지수 대비 강세 비교 기간(거래일)
 RS_MIN_WIN_DAYS = 4        # 7일 중 지수보다 강한 일봉 최소 일수
-TARGET_DAYS = 3            # 후행스팬 돌파까지 남은 일수 목표
-MIN_DAYS, MAX_DAYS = 2, 4  # 2~4거래일 뒤 돌파 예상
 MIN_TURNOVER = 30e8        # 일거래대금(당일) 30억원 미만 제외
 VOSC_SHORT, VOSC_LONG = 7, 14  # Volume OSC 단기/장기
 VOSC_MIN_MATCH = 5         # 최근 7일 중 일봉과 Volume OSC 가 같은 방향인 최소 일수
@@ -36,8 +33,7 @@ WAD_CROSS_MAX = 5          # WAD 가 EMA50 을 이 거래일 이내 상향 돌�
 MIN_MCAP_EOK = 1000        # 시가총액 1000억원 미만 제외
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 KST = dt.timezone(dt.timedelta(hours=9))
-STAGES = ["1_지수대비강세", "2_VolumeOSC", "3_WAD", "4_거래량", "5_정배열초입", "6_후행스팬"]
-SKIP_CHIKOU = os.environ.get("SKIP_CHIKOU") == "1"  # 6단계(후행스팬) 건너뛰기
+STAGES = ["1_지수대비강세", "2_VolumeOSC", "3_WAD", "4_거래량", "5_정배열초입"]
 ALIGN_MAX_DAYS = 10        # 정배열이 된 지 10거래일 이내 = 초입
 
 
@@ -105,7 +101,7 @@ def daily_ohlcv(symbol, count=300):
 
 # ---------------- 조건 계산 ----------------
 def evaluate(df, idx):
-    """조건을 차례로 계산. (통과한 마지막 단계 번호 0~6, 지표 dict) 반환. 6 = 전체 통과"""
+    """조건을 차례로 계산. (통과한 마지막 단계 번호 0~5, 지표 dict) 반환. 5 = 전체 통과"""
     if df is None or len(df) < 130:
         return 0, None
     df = df.dropna()
@@ -181,16 +177,7 @@ def evaluate(df, idx):
         return 4, None
     m["정배열(일째)"] = run_len
 
-    # 6) 후행스팬 돌파 2~4일 전: 후행스팬(t)=close[t], 비교 주가선=close[t-26]
-    ref_today = c.iloc[-27]
-    days_to_cross = None if now > ref_today else next(
-        (k for k in range(1, MAX_DAYS + 1) if now > c.iloc[-27 + k]), None)
-    if not SKIP_CHIKOU and (days_to_cross is None or not (MIN_DAYS <= days_to_cross <= MAX_DAYS)):
-        return 5, None
-    m.update({"후행스팬 괴리(%)": round(float(now / ref_today - 1) * 100, 2),
-              "후행스팬 돌파예상(일)": days_to_cross})
-
-    # 7) 래리 윌리엄스 지표 (순위 계산용)
+    # 6) 래리 윌리엄스 지표 (순위 계산용)
     hh, ll = h.rolling(14).max(), l.rolling(14).min()
     wr = (hh - c) / (hh - ll) * -100
     bp, tr = c - trl, trh - trl
@@ -201,7 +188,7 @@ def evaluate(df, idx):
               "UO": round(float(uo.iloc[-1]), 1),
               "UO 3일변화": round(float(uo.iloc[-1] - uo.iloc[-4]), 1),
               "종가": int(now), "기준일": df.index[-1].strftime("%Y-%m-%d")})
-    return 6, m
+    return 5, m
 
 
 def index_info():
@@ -294,8 +281,7 @@ def save(res, day, status):
              "| 단계 | 통과 종목 수 |", "|---|---:|"]
     labels = {"0_시총1000억이상": "시총 1000억 이상", "1_지수대비강세": "1) 7거래일 지수 대비 강세",
               "2_VolumeOSC": "2) Volume OSC(7,14) 정방향", "3_WAD": "3) WAD 양전환 직전/양의 구름 확장",
-              "4_거래량": "4) 거래량 조건", "5_정배열초입": "5) 이평 5·20·60·120 정배열 초입",
-              "6_후행스팬": "6) 후행스팬 돌파 2~4일 전"}
+              "4_거래량": "4) 거래량 조건", "5_정배열초입": "5) 이평 5·20·60·120 정배열 초입"}
     lines += [f"| {labels[k]} | {n} |" for k, n in f.items()]
     if not res.empty:
         try:
