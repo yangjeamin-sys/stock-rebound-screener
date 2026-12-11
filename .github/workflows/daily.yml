@@ -33,7 +33,7 @@ jobs:
       - if: steps.check.outputs.skip != '1'
         run: pip install pandas requests pykrx tabulate
       - if: steps.check.outputs.skip != '1'
-        run: python screener.py
+        run: python stage3.py
       - name: commit reports
         if: steps.check.outputs.skip != '1'
         run: |
