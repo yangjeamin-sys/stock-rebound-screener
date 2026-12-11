@@ -41,6 +41,7 @@ WAD_CROSS_MAX = 5          # WAD 가 EMA50 을 이 거래일 이내 상향 돌�
 MIN_MCAP_EOK = 1000        # 시가총액 1000억원 미만 제외
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 KST = dt.timezone(dt.timedelta(hours=9))
+SKIP_WAD = os.environ.get("SKIP_WAD") == "1"   # 1이면 WAD 단계로 거르지 않고 상태만 표시
 STAGES = ["1_지수대비강세", "2_후행스팬", "3_거래량", "4_WAD"]
 
 
@@ -162,21 +163,21 @@ def evaluate(df, idx):
     ad = (c - trl).where(c > pc, (c - trh).where(c < pc, 0.0)).fillna(0.0)
     wad = ad.cumsum()
     gap = wad - wad.ewm(span=WAD_EMA, adjust=False).mean()   # 음수 = 음의 구름
-    if gap.iloc[-1] >= 0:
-        return 3, None
     speed = (gap.iloc[-1] - gap.iloc[-4]) / 3
-    if speed <= 0 or gap.iloc[-1] <= gap.iloc[-2]:
+    wad_ok = gap.iloc[-1] < 0 and speed > 0 and gap.iloc[-1] > gap.iloc[-2] \
+        and -gap.iloc[-1] / speed <= WAD_CROSS_MAX
+    wad_days = (-gap.iloc[-1] / speed) if (gap.iloc[-1] < 0 and speed > 0) else float("nan")
+    if not wad_ok and not SKIP_WAD:
         return 3, None
-    wad_days = -gap.iloc[-1] / speed
-    if wad_days > WAD_CROSS_MAX:
-        return 3, None
+    m["WAD 상태"] = ("전환 직전" if wad_ok else ("양의 구름" if gap.iloc[-1] >= 0 else "음의 구름"))
+    m["WAD 구름폭(%)"] = round(float(gap.iloc[-1] / max(abs(wad.ewm(span=WAD_EMA, adjust=False).mean().iloc[-1]), 1e-9)) * 100, 1)
     # 5) 래리 윌리엄스 지표 (순위 계산용)
     hh, ll = h.rolling(14).max(), l.rolling(14).min()
     wr = (hh - c) / (hh - ll) * -100
     bp, tr = c - trl, trh - trl
     avg = lambda n: bp.rolling(n).sum() / tr.rolling(n).sum()
     uo = 100 * (4 * avg(7) + 2 * avg(14) + avg(28)) / 7
-    m.update({"WAD 돌파예상(일)": round(float(wad_days), 1),
+    m.update({"WAD 돌파예상(일)": None if pd.isna(wad_days) else round(float(wad_days), 1),
               "Williams %R": round(float(wr.iloc[-1]), 1),
               "%R 3일변화": round(float(wr.iloc[-1] - wr.iloc[-4]), 1),
               "UO": round(float(uo.iloc[-1]), 1),

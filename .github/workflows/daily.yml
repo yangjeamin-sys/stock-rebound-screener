@@ -34,6 +34,8 @@ jobs:
         run: pip install pandas requests pykrx tabulate
       - if: steps.check.outputs.skip != '1'
         run: python screener.py
+        env:
+          SKIP_WAD: "1"
       - name: commit reports
         if: steps.check.outputs.skip != '1'
         run: |
