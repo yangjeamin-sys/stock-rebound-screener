@@ -120,6 +120,23 @@ def evaluate(df, idx):
     if df.index[-1] != own.index[-1]:
         return 0, None
     now = c.iloc[-1]
+    pc = c.shift(1)
+    trh = pd.concat([h, pc], axis=1).max(axis=1)
+    trl = pd.concat([l, pc], axis=1).min(axis=1)
+
+    def lw(m):
+        """래리 윌리엄스 지표(%R14, UO) 추가 - 순위 계산 및 대체 선정용"""
+        hh, ll = h.rolling(14).max(), l.rolling(14).min()
+        wr = (hh - c) / (hh - ll) * -100
+        bp, tr = c - trl, trh - trl
+        avg = lambda n: bp.rolling(n).sum() / tr.rolling(n).sum()
+        uo = 100 * (4 * avg(7) + 2 * avg(14) + avg(28)) / 7
+        m.update({"Williams %R": round(float(wr.iloc[-1]), 1),
+                  "%R 3일변화": round(float(wr.iloc[-1] - wr.iloc[-4]), 1),
+                  "UO": round(float(uo.iloc[-1]), 1),
+                  "UO 3일변화": round(float(uo.iloc[-1] - uo.iloc[-4]), 1),
+                  "종가": int(now), "기준일": df.index[-1].strftime("%Y-%m-%d")})
+        return m
 
     # 1) 최근 7거래일 지수 대비 강세
     r = c.pct_change().iloc[-RS_DAYS:]
@@ -137,10 +154,10 @@ def evaluate(df, idx):
     #    k일 뒤에는 비교 대상이 close[t-26+k] -> 주가가 그대로면 처음 넘는 k
     ref_today = c.iloc[-27]
     if now > ref_today:                     # 이미 돌파 -> 제외
-        return 1, None
+        return 1, lw(m)
     days_to_cross = next((k for k in range(1, MAX_DAYS + 1) if now > c.iloc[-27 + k]), None)
     if days_to_cross is None or not (MIN_DAYS <= days_to_cross <= MAX_DAYS):
-        return 1, None
+        return 1, lw(m)
     m.update({"후행스팬 괴리(%)": round(float(now / ref_today - 1) * 100, 2),
               "후행스팬 돌파예상(일)": days_to_cross})
 
@@ -151,37 +168,24 @@ def evaluate(df, idx):
     diff = (ma10 - ma30).iloc[-4:]
     golden = bool((diff.iloc[:-1] <= 0).any() and diff.iloc[-1] > 0)
     if not (vol_ratio60 > 1 or golden):
-        return 2, None
+        return 2, lw(m)
     m.update({"거래량/60일평균": round(float(vol_ratio60), 2),
               "거래량 골든크로스": "O" if golden else ""})
 
     # 4) Williams A/D 가 EMA50 상향 돌파 직전 (음의 구름 -> 양의 구름)
-    pc = c.shift(1)
-    trh = pd.concat([h, pc], axis=1).max(axis=1)
-    trl = pd.concat([l, pc], axis=1).min(axis=1)
     ad = (c - trl).where(c > pc, (c - trh).where(c < pc, 0.0)).fillna(0.0)
     wad = ad.cumsum()
     gap = wad - wad.ewm(span=WAD_EMA, adjust=False).mean()   # 음수 = 음의 구름
     if gap.iloc[-1] >= 0:
-        return 3, None
+        return 3, lw(m)
     speed = (gap.iloc[-1] - gap.iloc[-4]) / 3
     if speed <= 0 or gap.iloc[-1] <= gap.iloc[-2]:
-        return 3, None
+        return 3, lw(m)
     wad_days = -gap.iloc[-1] / speed
     if wad_days > WAD_CROSS_MAX:
-        return 3, None
-    # 5) 래리 윌리엄스 지표 (순위 계산용)
-    hh, ll = h.rolling(14).max(), l.rolling(14).min()
-    wr = (hh - c) / (hh - ll) * -100
-    bp, tr = c - trl, trh - trl
-    avg = lambda n: bp.rolling(n).sum() / tr.rolling(n).sum()
-    uo = 100 * (4 * avg(7) + 2 * avg(14) + avg(28)) / 7
-    m.update({"WAD 돌파예상(일)": round(float(wad_days), 1),
-              "Williams %R": round(float(wr.iloc[-1]), 1),
-              "%R 3일변화": round(float(wr.iloc[-1] - wr.iloc[-4]), 1),
-              "UO": round(float(uo.iloc[-1]), 1),
-              "UO 3일변화": round(float(uo.iloc[-1] - uo.iloc[-4]), 1),
-              "종가": int(now), "기준일": df.index[-1].strftime("%Y-%m-%d")})
+        return 3, lw(m)
+    m["WAD 돌파예상(일)"] = round(float(wad_days), 1)
+    lw(m)
     return 4, m
 
 
@@ -247,16 +251,26 @@ def run():
     funnel = {"0_시총1000억이상": int(len(tickers))}
     for i, name in enumerate(STAGES, start=1):
         funnel[name] = sum(1 for s, _ in out if s >= i)
-    res = pd.DataFrame([m for _, m in out if m])
+    res = pd.DataFrame([m for s, m in out if m and s == len(STAGES)])
     if not res.empty:
         res = pick_best(res)
+    fallback = None
+    if res.empty:
+        # 프로젝트 규칙: 통과 종목이 없으면 종목이 남은 마지막 단계의 종목을 래리 윌리엄스 지표로 순위 매겨 최적 1종목 제시
+        last = max((s for s, m in out if m), default=0)
+        if last:
+            fb = pick_best(pd.DataFrame([m for s, m in out if m and s == last]))
+            ranked = json.loads(fb.to_json(orient="records", force_ascii=False))
+            fallback = {"stage": STAGES[last - 1], "count": int(len(fb)),
+                        "best": ranked[0], "ranked": ranked}
     day = idx["KOSPI"].index[-1].strftime("%Y-%m-%d")
     line = summary_line(res)
     status = {"run_at": dt.datetime.now(dt.timezone.utc).isoformat(), "date": day,
               "scanned": int(scanned), "funnel": funnel, "hits": int(len(res)),
               "picks": [] if res.empty else res["종목명"].head(PICK_N).tolist(), "summary": line,
               "index_7d_pct": {"KOSPI": round(idx["KOSPI7"] * 100, 2),
-                               "KOSDAQ": round(idx["KOSDAQ7"] * 100, 2)}}
+                               "KOSDAQ": round(idx["KOSDAQ7"] * 100, 2)},
+              "fallback": fallback}
     save(res, day, status)
     return res
 
@@ -285,6 +299,17 @@ def save(res, day, status):
         lines += ["", "## 통과 종목 (점수 낮을수록 우선)", "", md]
         res.to_csv(base + ".csv", encoding="utf-8-sig", index_label="순위")
         res.rename_axis("순위").to_html(base + ".html", border=0)
+    fb = status.get("fallback")
+    if fb:
+        b = fb["best"]
+        lines += ["", f"## 대체 선정: {fb['stage']} 단계 {fb['count']}종목 중 래리 윌리엄스 최적 1종목", "",
+                  f"**{b['종목명']} ({b['종목코드']})** 종가 {b['종가']:,}원, Williams %R {b['Williams %R']} "
+                  f"(3일 {b['%R 3일변화']:+}), UO {b['UO']} (3일 {b['UO 3일변화']:+})", ""]
+        fdf = pd.DataFrame(fb["ranked"]).rename(lambda i: i + 1)
+        try:
+            lines.append(fdf.rename_axis("순위").to_markdown())
+        except ImportError:
+            lines.append(fdf.to_string())
     lines += ["", "투자 권유가 아닙니다."]
     open(base + ".md", "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print("\n".join(lines))
