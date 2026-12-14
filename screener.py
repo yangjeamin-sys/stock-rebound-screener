@@ -1,30 +1,24 @@
 # -*- coding: utf-8 -*-
 """
-급등 전 종목 찾기 스크리너 (평일 08:00 장전 / 11:30 장중 / 16:00 장마감 하루 3회)
+급등 전 종목 찾기 스크리너: 4거래일 안에 +10% 선도달 후보
+(평일 08:00 장전 / 11:30 장중 / 16:00 장마감 하루 3회)
 
 단계 (위에서부터 차례로 걸러냄, 단계마다 통과 종목 수를 기록)
  1) 거래대금: 당일(장전 실행이면 직전 거래일) 거래대금 30억원 이상인 코스피·코스닥 보통주
     (ETF·ETN·스팩·리츠·우선주 제외)
- 2) 지수하락봉버팀 65% 이상: 최근 20거래일 중 소속 지수(코스피/코스닥)가 하락한 날,
-    종목 등락률 >= 지수 등락률 이었던 날의 비율
- 3) Volume OSC(단기 7, 장기 14) 정방향: 최근 7거래일 중 일봉 방향(종가 전일비)과
-    VOSC 방향(전일비)이 같은 날이 5일 이상
- 4) 거래량: 당일 거래량 > 직전 60일 평균  또는  10일·30일 평균거래량 골든크로스(최근 5거래일 내)
- 5) Williams %R(14) > -42
- 6) Williams Acc/Dist − MA70 구름(최근 9개월) 3분류 (해당 없으면 탈락)
-    A: 음의 구름 폭이 최고에서 정지 또는 줄기 시작 (9개월 내 최대 폭이 최근 10일 안, 현재 폭이 최대의 85% 이상)
-    B: 음의 구름 폭이 줄어드는 중 (5일 전보다 얇아짐, 최대 폭의 85% 미만)
-    C: 양의 구름 폭이 늘어나는 중 (WAD > MA70, 5일 전보다 두꺼워짐)
- 7) 이평선 정배열 초입 2분류 (해당 없으면 탈락)
-    4선: 5>20>60>120 정배열이 최근 10거래일 안에 성립했거나, 5>20>60 이고 60선이 120선 바로 아래(2% 이내)로 상승 중
-    3선: 5>20>60 정배열이 최근 10거래일 안에 성립
- 8) 래리 윌리엄스 지표 점수로 매수 최적 4종목 순위, 1위 = 최고 종목
-    %R(14) 위치·3일 방향, Ultimate Oscillator(7,14,28) 위치·3일 방향, WAD 구름 종류·5일 변화,
-    Williams VIX Fix 공포신호, 정배열 초입 가점, 과열 감점(%R > -5, 20일선 이격 30% 초과, UO > 75)
- 9) 최고 종목의 눌림목 매수가(1차·2차), 손절가, 매도 목표가(1차·2차) (ATR14·이평선 기준)
+ 2) 변동성: ATR14 / 종가 >= 9%
+ 3) 단기 추세: 20일 이동평균이 5거래일 전보다 2% 넘게 상승
+ 4) 신고가 근처: 종가가 250거래일(52주) 고가 대비 -15% 이내
+ 5) 거래량: 당일 거래량 > 직전 60일 평균  또는  10일·30일 평균거래량 골든크로스(최근 5거래일 내)
+ 6) 래리 윌리엄스 점수(%R·Ultimate Oscillator·VIX Fix·과열 감점) 높은 순, 동점이면 ATR% 높은 순으로
+    매수 최적 4종목 순위, 1위 = 최고 종목
+ 7) 최고 종목의 눌림목 매수가, 4거래일 +10% 목표 매도가, 손절가(-10%)
 
-통과 종목이 하나도 없으면(프로젝트 규칙) 종목이 남은 마지막 단계의 종목들을
-래리 윌리엄스 점수로 순위 매겨 최적 1종목을 제시하고 분석·매수가/매도가를 붙인다.
+어느 단계의 통과 종목이 0개가 되면(프로젝트 규칙) 그 단계에서 아깝게 탈락한 근접 종목
+(기준까지의 부족분이 작은 순 5종목) 중 래리 윌리엄스 점수 최적 1종목을 제시하고 분석한다.
+
+근거: backtest/ (학습 2026-02~09-11, 검증 09-14~12-11, 다음 날 시가 진입, 4거래일 ±10% 선도달)
+  학습 +10% 선도달 43.5% (-10% 45.4%), 검증 48.1% (-10% 43.8%) / 이전 9단계 기준 27.9%, 25.0%
 
 데이터: 네이버 금융 (m.stock.naver.com 종목·거래대금, api.finance.naver.com 일봉)
 실행: python screener.py   (결과는 ./reports/)
@@ -37,28 +31,22 @@ import pandas as pd
 import requests
 
 UA = {"User-Agent": "Mozilla/5.0"}
-MIN_VALUE_MIL = 3000       # 1) 거래대금 30억원 (단위: 백만원)
-HOLD_DAYS, HOLD_MIN = 20, 65
-VOSC_S, VOSC_L, VOSC_DAYS, VOSC_MIN_SAME = 7, 14, 7, 5
-GC_DAYS = 5
-WR_MIN = -42
-WAD_MA, WAD_LOOKBACK = 70, 189   # 9개월 ~ 189거래일
-PICK_N = 4
-# 병행 기준: 4·7거래일 내 +10% 선도달 후보 (backtest/ 학습 2026-02~09, 검증 09~12)
-SHORT_ATR, SHORT_MA20UP, SHORT_HI250, SHORT_CLPOS = 9.0, 2.0, -15.0, 0.5
+MIN_VALUE_MIL = 3000          # 1) 거래대금 30억원 (단위: 백만원)
+ATR_MIN = 9.0                 # 2) ATR14/종가 %
+MA20_UP_MIN = 2.0             # 3) 20일선 5일 상승률 %
+HI250_MIN = -15.0             # 4) 52주 고가 대비 %
+GC_DAYS = 5                   # 5) 골든크로스 인정 기간
+TARGET, STOP, HOLD = 0.10, 0.10, 4
+PICK_N, NEAR_N = 4, 5
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 KST = dt.timezone(dt.timedelta(hours=9))
-STAGES = ["1_거래대금30억", "2_지수하락버팀65", "3_VOSC정방향", "4_거래량",
-          "5_WilliamsR", "6_WAD구름", "7_정배열초입", "8_래리윌리엄스"]
+STAGES = ["1_거래대금30억", "2_ATR9", "3_20일선상승", "4_52주고점근처", "5_거래량", "6_래리윌리엄스"]
 LABELS = {"1_거래대금30억": "1) 거래대금 30억원 이상",
-          "2_지수하락버팀65": "2) 지수하락봉버팀 65% 이상",
-          "3_VOSC정방향": "3) Volume OSC(7,14) 7일 정방향",
-          "4_거래량": "4) 거래량 > 60일평균 또는 10/30 골든크로스",
-          "5_WilliamsR": "5) Williams %R(14) > -42",
-          "6_WAD구름": "6) Williams A/D MA70 구름 3분류",
-          "7_정배열초입": "7) 이평 정배열 초입 2분류",
-          "8_래리윌리엄스": "8) 래리 윌리엄스 매수 최적 4종목"}
-WAD_CLS = {"A": "음의구름 최고에서 정지·축소 시작", "B": "음의구름 축소", "C": "양의구름 확대"}
+          "2_ATR9": "2) ATR14/종가 9% 이상",
+          "3_20일선상승": "3) 20일선 5일 전 대비 +2% 초과",
+          "4_52주고점근처": "4) 종가 52주 고점 -15% 이내",
+          "5_거래량": "5) 거래량 > 60일평균 또는 10/30 골든크로스",
+          "6_래리윌리엄스": "6) 래리 윌리엄스 + ATR% 상위 4종목"}
 S = requests.Session()
 S.headers.update(UA)
 
@@ -119,13 +107,6 @@ def daily_ohlcv(symbol, start):
 
 
 # ---------------- 지표 ----------------
-def wad_series(x):
-    pc = x.c.shift()
-    trh, trl = np.maximum(x.h, pc), np.minimum(x.l, pc)
-    ad = np.where(x.c > pc, x.c - trl, np.where(x.c < pc, x.c - trh, 0.0))
-    return pd.Series(np.cumsum(np.nan_to_num(ad)), index=x.index)
-
-
 def williams_r(x, n=14):
     hh, ll = x.h.rolling(n).max(), x.l.rolling(n).min()
     return (hh - x.c) / (hh - ll) * -100
@@ -135,89 +116,6 @@ def atr(x, n=14):
     pc = x.c.shift()
     tr = pd.concat([x.h - x.l, (x.h - pc).abs(), (x.l - pc).abs()], axis=1).max(axis=1)
     return tr.rolling(n).mean()
-
-
-def short_metrics(x, m):
-    """병행 기준 지표: ATR14/종가, 20일선 5일 상승률, 250일 고점 대비, 당일 고저 범위 내 종가 위치"""
-    c = x.c
-    ma20 = c.rolling(20).mean()
-    rng = float(x.h.iloc[-1] - x.l.iloc[-1])
-    m["ATR%"] = round(float(atr(x).iloc[-1] / c.iloc[-1] * 100), 1)
-    m["20일선 5일상승(%)"] = round(float(ma20.iloc[-1] / ma20.iloc[-6] - 1) * 100, 1)
-    m["52주고점 대비(%)"] = round(float(c.iloc[-1] / x.h.iloc[-250:].max() - 1) * 100, 1)
-    m["종가위치"] = round(float((c.iloc[-1] - x.l.iloc[-1]) / rng), 2) if rng > 0 else 0.0
-    m["단기후보"] = bool(m["ATR%"] >= SHORT_ATR and m["20일선 5일상승(%)"] > SHORT_MA20UP
-                       and m["52주고점 대비(%)"] >= SHORT_HI250 and m["종가위치"] >= SHORT_CLPOS)
-    return m
-
-
-def evaluate(x, ix, m):
-    """m 에 지표를 채움. 반환: 통과한 마지막 단계 1~7. 1단계(거래대금)는 호출 전 통과."""
-    c, v = x.c, x.v
-    r = c.pct_change() * 100
-    ir = ix.c.pct_change().reindex(x.index) * 100
-    # 2) 지수하락봉버팀
-    rr, ii = r.iloc[-HOLD_DAYS:], ir.iloc[-HOLD_DAYS:]
-    down = ii < 0
-    hold = float((rr[down] >= ii[down]).mean() * 100) if down.sum() else 0.0
-    m["버팀률(%)"] = round(hold)
-    m["지수하락일"] = int(down.sum())
-    if hold < HOLD_MIN:
-        return 1
-    # 3) VOSC(7,14)
-    vosc = (v.rolling(VOSC_S).mean() - v.rolling(VOSC_L).mean()) / v.rolling(VOSC_L).mean() * 100
-    same = int((np.sign(c.diff().iloc[-VOSC_DAYS:]) == np.sign(vosc.diff().iloc[-VOSC_DAYS:])).sum())
-    m["VOSC 정방향(7일중)"] = same
-    m["VOSC"] = round(float(vosc.iloc[-1]), 1)
-    if same < VOSC_MIN_SAME:
-        return 2
-    # 4) 거래량
-    v60 = v.iloc[-61:-1].mean()
-    m10, m30 = v.rolling(10).mean(), v.rolling(30).mean()
-    gc = any(m10.iloc[-i] > m30.iloc[-i] and m10.iloc[-i - 1] <= m30.iloc[-i - 1]
-             for i in range(1, GC_DAYS + 1))
-    m["거래량/60일평균"] = round(float(v.iloc[-1] / v60), 2) if v60 else 0.0
-    m["10/30 골든크로스"] = "O" if gc else ""
-    if not (v.iloc[-1] > v60 or gc):
-        return 3
-    # 5) Williams %R
-    if m["Williams %R"] <= WR_MIN:
-        return 4
-    # 6) WAD − MA70 구름 (종가 대비 %로 정규화)
-    wad = wad_series(x)
-    gap = (wad - wad.rolling(WAD_MA).mean()) / c * 100
-    g = gap.iloc[-WAD_LOOKBACK:]
-    cur, d5 = float(g.iloc[-1]), float(g.iloc[-1] - g.iloc[-6])
-    cls = None
-    if cur < 0:
-        seg = g[::-1]
-        n = int((seg < 0).values.argmin()) if (seg >= 0).any() else len(seg)
-        neg = g.iloc[-n:]
-        peak = float(neg.min())
-        pk_ago = n - 1 - int(neg.values.argmin())
-        ratio = cur / peak if peak else 0
-        if pk_ago <= 10 and ratio >= 0.85:
-            cls = "A"
-        elif d5 > 0 and ratio < 0.85:
-            cls = "B"
-    elif d5 > 0:
-        cls = "C"
-    m["WAD-MA70(%)"], m["WAD 5일변화"] = round(cur, 1), round(d5, 1)
-    m["WAD구름"] = cls or ""
-    if not cls:
-        return 5
-    # 7) 이평 정배열 초입
-    ma = {n: c.rolling(n).mean() for n in (5, 20, 60, 120)}
-    a4 = (ma[5] > ma[20]) & (ma[20] > ma[60]) & (ma[60] > ma[120])
-    a3 = (ma[5] > ma[20]) & (ma[20] > ma[60])
-    fresh = lambda a, k=10: bool(a.iloc[-1]) and not bool(a.iloc[-k - 1:-1].all())
-    pre4 = (bool(a3.iloc[-1]) and ma[60].iloc[-1] < ma[120].iloc[-1]
-            and ma[120].iloc[-1] / ma[60].iloc[-1] - 1 < 0.02 and ma[60].iloc[-1] > ma[60].iloc[-6])
-    ma_cls = "4선" if (fresh(a4) or pre4) else ("3선" if fresh(a3) else "")
-    m["정배열초입"] = ma_cls
-    if not ma_cls:
-        return 6
-    return 7
 
 
 def larry_williams(x, m):
@@ -261,48 +159,77 @@ def tick(p):
     return int(p // 1000 * 1000)
 
 
+# ---------------- 단계 판정 ----------------
+def metrics(x, m):
+    """2~5단계 지표와 통과 여부, 기준까지의 부족분(0 이하면 통과)"""
+    c, v = x.c, x.v
+    ma20 = c.rolling(20).mean()
+    v60 = v.iloc[-61:-1].mean()
+    m10, m30 = v.rolling(10).mean(), v.rolling(30).mean()
+    gc = any(m10.iloc[-i] > m30.iloc[-i] and m10.iloc[-i - 1] <= m30.iloc[-i - 1]
+             for i in range(1, GC_DAYS + 1))
+    m["ATR%"] = round(float(atr(x).iloc[-1] / c.iloc[-1] * 100), 1)
+    m["20일선 5일상승(%)"] = round(float(ma20.iloc[-1] / ma20.iloc[-6] - 1) * 100, 1)
+    m["52주고점 대비(%)"] = round(float(c.iloc[-1] / x.h.iloc[-250:].max() - 1) * 100, 1)
+    m["거래량/60일평균"] = round(float(v.iloc[-1] / v60), 2) if v60 else 0.0
+    m["10/30 골든크로스"] = "O" if gc else ""
+    m["20일선 이격(%)"] = round(float(c.iloc[-1] / ma20.iloc[-1] - 1) * 100, 1)
+    # 통과 여부와 부족분(기준 대비 비율, 근접 종목 선정용)
+    ok = {2: m["ATR%"] >= ATR_MIN,
+          3: m["20일선 5일상승(%)"] > MA20_UP_MIN,
+          4: m["52주고점 대비(%)"] >= HI250_MIN,
+          5: gc or m["거래량/60일평균"] > 1}
+    short = {2: (ATR_MIN - m["ATR%"]) / ATR_MIN,
+             3: (MA20_UP_MIN - m["20일선 5일상승(%)"]) / MA20_UP_MIN,
+             4: (HI250_MIN - m["52주고점 대비(%)"]) / -HI250_MIN,
+             5: 1 - m["거래량/60일평균"]}
+    stage = 1
+    for k in (2, 3, 4, 5):
+        if not ok[k]:
+            break
+        stage = k
+    m["_short"] = short
+    return stage
+
+
 def trade_plan(x):
-    """9) 눌림목 매수가 / 손절가 / 매도 목표가 (ATR14·이평선 기준)"""
+    """7) 눌림목 매수가 / 4거래일 +10% 목표가 / 손절가"""
     c = float(x.c.iloc[-1])
     a = float(atr(x).iloc[-1])
     ma5, ma20 = float(x.c.rolling(5).mean().iloc[-1]), float(x.c.rolling(20).mean().iloc[-1])
-    hi9 = float(x.h.iloc[-WAD_LOOKBACK:].max())
-    b1 = min(c, max(ma5, c - a))                 # 1차: 5일선 또는 종가-1ATR 중 높은 값
-    b2 = min(b1, max(ma20, c - 2 * a))           # 2차: 20일선 또는 종가-2ATR 중 높은 값
-    avg_buy = (b1 + b2) / 2
-    stop = b2 - a                                # 2차 매수가 -1ATR 이탈 시 손절
-    t1 = avg_buy + 2 * a
-    t2 = max(avg_buy + 4 * a, hi9 if hi9 > avg_buy + 2.5 * a else 0)
-    return {"종가": tick(c), "ATR14": tick(a), "5일선": tick(ma5), "20일선": tick(ma20),
-            "9개월 고점": tick(hi9), "1차 매수가": tick(b1), "2차 매수가": tick(b2),
-            "손절가": tick(stop), "1차 매도가": tick(t1), "2차 매도가": tick(t2),
-            "1차 매도 기대수익(%)": round((t1 / avg_buy - 1) * 100, 1),
-            "손절 시 손실(%)": round((stop / avg_buy - 1) * 100, 1)}
+    hi52 = float(x.h.iloc[-250:].max())
+    buy = min(c, max(ma5, c - a))                 # 5일선 또는 종가-1ATR 중 높은 값
+    return {"종가": tick(c), "ATR14": tick(a), "5일선": tick(ma5), "20일선": tick(ma20), "52주 고점": tick(hi52),
+            "매수가": tick(buy), "목표가": tick(buy * (1 + TARGET)), "손절가": tick(buy * (1 - STOP)),
+            "매수가 괴리(%)": round((buy / c - 1) * 100, 1)}
 
 
-def analysis_text(b, plan):
-    s = [f"{b['종목명']}({b['종목코드']}, {b['시장']}) 종가 {plan['종가']:,}원, 당일 거래대금 {b['거래대금(억원)']:,}억원."]
-    s.append(f"지수 하락일 버팀률 {b['버팀률(%)']}%, VOSC 정방향 {b.get('VOSC 정방향(7일중)', '-')}/7일, "
-             f"거래량 60일평균의 {b.get('거래량/60일평균', '-')}배"
+def analysis_text(b, plan, near=None):
+    s = []
+    if near:
+        s.append(f"{near['label']} 단계 통과 종목이 없어, 이 단계에서 아깝게 탈락한 {near['count']}종목 중 "
+                 f"래리 윌리엄스 점수가 가장 높은 종목입니다 ({near['miss']}).")
+    s.append(f"{b['종목명']}({b['종목코드']}, {b['시장']}) 종가 {plan['종가']:,}원({b['등락률(%)']:+}%), "
+             f"거래대금 {b['거래대금(억원)']:,}억원.")
+    s.append(f"ATR14 {b['ATR%']}%로 4거래일 +10% 폭이 충분하고, 20일선이 5일 새 {b['20일선 5일상승(%)']:+}%, "
+             f"52주 고점({plan['52주 고점']:,}원) 대비 {b['52주고점 대비(%)']}%, 거래량 60일평균의 {b['거래량/60일평균']}배"
              + (", 10/30 골든크로스" if b.get("10/30 골든크로스") == "O" else "") + ".")
-    s.append(f"Williams %R {b['Williams %R']} (3일 {b['%R 3일변화']:+}), UO {b['UO']} (3일 {b['UO 3일변화']:+})"
+    s.append(f"래리 윌리엄스: %R {b['Williams %R']} (3일 {b['%R 3일변화']:+}), UO {b['UO']} (3일 {b['UO 3일변화']:+})"
              + (", VIX Fix 공포 신호 최근 10일 내 발생" if b.get("VIX Fix 신호") == "O" else "")
-             + f", 20일선 이격 {b['20일선 이격(%)']:+}%.")
-    if b.get("WAD구름"):
-        s.append(f"WAD−MA70 {WAD_CLS[b['WAD구름']]}({b['WAD-MA70(%)']}%, 5일 {b['WAD 5일변화']:+}).")
-    if b.get("정배열초입"):
-        s.append(f"이평 {b['정배열초입']} 정배열 초입.")
+             + f", 점수 {b['LW점수']}.")
     risk = []
     if b["Williams %R"] > -5:
         risk.append("%R -5 위 과열권")
     if b["20일선 이격(%)"] > 30:
-        risk.append("20일선 이격 30% 초과")
+        risk.append(f"20일선 이격 {b['20일선 이격(%)']}%")
     if b["UO"] > 75:
         risk.append("UO 75 초과")
+    if b["등락률(%)"] > 15:
+        risk.append(f"당일 {b['등락률(%)']:+}% 급등")
     if risk:
         s.append("주의: " + ", ".join(risk) + " → 추격보다 눌림 대기.")
-    s.append(f"눌림목 매수 1차 {plan['1차 매수가']:,}원 / 2차 {plan['2차 매수가']:,}원, "
-             f"손절 {plan['손절가']:,}원, 매도 1차 {plan['1차 매도가']:,}원 / 2차 {plan['2차 매도가']:,}원.")
+    s.append(f"눌림목 매수 {plan['매수가']:,}원, 목표 {plan['목표가']:,}원(+10%, 4거래일), 손절 {plan['손절가']:,}원(-10%). "
+             f"4거래일 안에 매수가가 오지 않으면 매수하지 않고, 매수 후 4거래일 안에 목표·손절이 없으면 정리합니다.")
     return " ".join(s)
 
 
@@ -333,82 +260,76 @@ def run():
     def work(row):
         try:
             x = daily_ohlcv(row.code, start)
-            if x is None or len(x) < WAD_LOOKBACK + 10 or x.index[-1] != last_day:
-                return 0, None, None
+            if x is None or len(x) < 130 or x.index[-1] != last_day:
+                return 1, None, None
             m = {"종목코드": row.code, "종목명": row.name, "시장": row.market,
                  "시가총액(억원)": int(row.mcap), "거래대금(억원)": int(row.value / 100),
                  "종가": int(x.c.iloc[-1]), "등락률(%)": round(float(x.c.iloc[-1] / x.c.iloc[-2] - 1) * 100, 2)}
             wr = williams_r(x)
             m["Williams %R"] = round(float(wr.iloc[-1]), 1)
             m["%R 3일변화"] = round(float(wr.iloc[-1] - wr.iloc[-4]), 1)
-            stage = evaluate(x, idx[row.market], m)
+            stage = metrics(x, m)
             larry_williams(x, m)
-            short_metrics(x, m)
             return stage, m, x
         except Exception as e:
             print(row.code, e, file=sys.stderr)
-            return 0, None, None
+            return 1, None, None
 
     with ThreadPoolExecutor(max_workers=6) as ex:
         out = [o for o in ex.map(work, f1.itertuples()) if o[1]]
     data = {m["종목코드"]: x for _, m, x in out}
+    rank = lambda d: d.sort_values(["LW점수", "ATR%", "%R 3일변화"], ascending=False) \
+        .reset_index(drop=True).rename(lambda i: i + 1)
 
     funnel = {STAGES[0]: int(len(f1))}
-    for i, name in enumerate(STAGES[1:7], start=2):
-        funnel[name] = sum(1 for s, _, _ in out if s >= i)
-    finals = pd.DataFrame([m for s, m, _ in out if s == 7])
-    rank = lambda d: d.sort_values(["LW점수", "WAD 5일변화", "%R 3일변화"], ascending=False) \
-        .reset_index(drop=True).rename(lambda i: i + 1)
-    picks, best, fallback = pd.DataFrame(), None, None
+    for k in (2, 3, 4, 5):
+        funnel[STAGES[k - 1]] = sum(1 for s, _, _ in out if s >= k)
+    finals = pd.DataFrame([m for s, m, _ in out if s == 5])
+    picks, best, near = pd.DataFrame(), None, None
     if not finals.empty:
-        finals = rank(finals)
+        finals = rank(finals.drop(columns="_short"))
         picks = finals.head(PICK_N)
-        funnel[STAGES[7]] = int(len(picks))
         best = picks.iloc[0].to_dict()
     else:
-        funnel[STAGES[7]] = 0
-        # 프로젝트 규칙: 통과 종목이 없으면 종목이 나온 마지막 단계 종목 중 래리 윌리엄스 최적 1종목
-        last = max((i for i, n in enumerate(STAGES[:7], start=1) if funnel[n] > 0), default=0)
-        if last:
-            pool = pd.DataFrame([m for s, m, _ in out if s >= last])
-            ranked = rank(pool)
+        # 프로젝트 규칙: 처음으로 0개가 된 단계에서 아깝게 탈락한 근접 종목 중 최적 1종목
+        zero = next(k for k in (2, 3, 4, 5) if funnel[STAGES[k - 1]] == 0)
+        pool = [m for s, m, _ in out if s == zero - 1]
+        if pool:
+            cand = sorted(pool, key=lambda m: m["_short"][zero])[:NEAR_N]
+            for m in cand:
+                m["부족분"] = round(m["_short"][zero] * 100, 1)
+            ranked = rank(pd.DataFrame(cand).drop(columns="_short"))
             best = ranked.iloc[0].to_dict()
-            fallback = {"stage": STAGES[last - 1], "label": LABELS[STAGES[last - 1]],
-                        "count": int(len(ranked)),
-                        "ranked": json.loads(ranked.head(10).to_json(orient="records", force_ascii=False))}
-    shorts = pd.DataFrame([m for _, m, _ in out if m.get("단기후보")])
-    short_out = {"count": int(len(shorts)), "picks": []}
-    if not shorts.empty:
-        shorts = shorts.sort_values("ATR%", ascending=False).head(PICK_N)
-        for _, r in shorts.iterrows():
-            d = json.loads(r.to_json(force_ascii=False))
-            d["목표가(+10%)"], d["손절가(-10%)"] = tick(d["종가"] * 1.1), tick(d["종가"] * 0.9)
-            short_out["picks"].append(d)
+            col = {2: "ATR%", 3: "20일선 5일상승(%)", 4: "52주고점 대비(%)", 5: "거래량/60일평균"}[zero]
+            near = {"stage": STAGES[zero - 1], "label": LABELS[STAGES[zero - 1]], "count": int(len(ranked)),
+                    "miss": f"{col} {best[col]}",
+                    "ranked": json.loads(ranked.to_json(orient="records", force_ascii=False))}
+    funnel[STAGES[5]] = int(len(picks))
     plan = trade_plan(data[best["종목코드"]]) if best else None
     best_out = None
     if best:
         best = json.loads(pd.Series(best).to_json(force_ascii=False))
-        best_out = {**best, "plan": plan, "analysis": analysis_text(best, plan)}
+        best_out = {**best, "plan": plan, "analysis": analysis_text(best, plan, near)}
 
     ix7 = {k: round(float(v.c.iloc[-1] / v.c.iloc[-8] - 1) * 100, 2) for k, v in idx.items()}
     ix1 = {k: round(float(v.c.iloc[-1] / v.c.iloc[-2] - 1) * 100, 2) for k, v in idx.items()}
     day = last_day.strftime("%Y-%m-%d")
     names = picks["종목명"].tolist() if not picks.empty else []
     summary = ", ".join(names) if names else (
-        f"통과 종목 없음 → {fallback['label']} {fallback['count']}종목 중 최적 1종목: {best['종목명']}"
-        if fallback else "통과 종목 없음")
-    by = lambda key, val: [m["종목명"] for s, m, _ in out if s >= 6 and m.get(key) == val]
+        f"통과 종목 없음 → {near['label']} 근접 {near['count']}종목 중 최적 1종목: {best['종목명']}"
+        if near else "통과 종목 없음")
     status = {
-        "run_at": dt.datetime.now(dt.timezone.utc).isoformat(), "session": session_name(now),
-        "date": day, "scanned": int(len(base)), "funnel": funnel,
+        "criteria": "4일+10% 7단계", "run_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "session": session_name(now), "date": day, "scanned": int(len(base)), "funnel": funnel,
         "hits": int(len(finals)), "picks": names, "summary": summary,
-        "index_1d_pct": ix1, "index_7d_pct": ix7,
-        "wad_classes": {k: by("WAD구름", k) for k in "ABC"},
-        "ma_classes": {"4선": [m["종목명"] for s, m, _ in out if s == 7 and m["정배열초입"] == "4선"],
-                       "3선": [m["종목명"] for s, m, _ in out if s == 7 and m["정배열초입"] == "3선"]},
-        "best": best_out, "fallback": fallback, "short7": short_out}
+        "index_1d_pct": ix1, "index_7d_pct": ix7, "best": best_out, "near_miss": near}
     save(finals, day, status)
     return status
+
+
+COLS = ["종목코드", "종목명", "시장", "종가", "등락률(%)", "거래대금(억원)", "ATR%", "20일선 5일상승(%)",
+        "52주고점 대비(%)", "거래량/60일평균", "10/30 골든크로스", "Williams %R", "%R 3일변화", "UO", "UO 3일변화",
+        "VIX Fix 신호", "20일선 이격(%)", "LW점수"]
 
 
 def save(finals, day, status):
@@ -418,60 +339,33 @@ def save(finals, day, status):
     finals.to_json(os.path.join(OUT_DIR, "latest.json"), orient="records", force_ascii=False)
     md = lambda d: d.rename_axis("순위").to_markdown()
     f = status["funnel"]
-    L = [f"# 급등 전 종목 찾기 ({day}, {status['session']})", "",
+    L = [f"# 급등 전 종목 찾기: 4거래일 +10% 후보 ({day}, {status['session']})", "",
          f"**{status['summary']}**", "",
          f"지수 당일: 코스피 {status['index_1d_pct']['KOSPI']:+}%, 코스닥 {status['index_1d_pct']['KOSDAQ']:+}% · "
          f"7일: 코스피 {status['index_7d_pct']['KOSPI']:+}%, 코스닥 {status['index_7d_pct']['KOSDAQ']:+}% · "
          f"보통주 {status['scanned']:,}개 스캔", "",
          "## 단계별 통과 종목 수", "", "| 단계 | 통과 종목 수 |", "|---|---:|"]
     L += [f"| {LABELS[k]} | {n} |" for k, n in f.items()]
-    w, mc = status["wad_classes"], status["ma_classes"]
-    L += ["", "## 6단계 WAD 구름 분류", ""]
-    L += [f"- {k}. {WAD_CLS[k]} ({len(w[k])}): {', '.join(w[k]) or '-'}" for k in "ABC"]
-    L += ["", "## 7단계 정배열 초입 분류", "",
-          f"- 5·20·60·120 정배열 초입 ({len(mc['4선'])}): {', '.join(mc['4선']) or '-'}",
-          f"- 5·20·60 정배열 초입 ({len(mc['3선'])}): {', '.join(mc['3선']) or '-'}"]
-    cols = ["종목코드", "종목명", "시장", "종가", "등락률(%)", "거래대금(억원)", "버팀률(%)", "VOSC 정방향(7일중)",
-            "거래량/60일평균", "10/30 골든크로스", "Williams %R", "%R 3일변화", "UO", "UO 3일변화",
-            "WAD구름", "WAD-MA70(%)", "WAD 5일변화", "정배열초입", "VIX Fix 신호", "20일선 이격(%)", "LW점수"]
     if not finals.empty:
-        L += ["", "## 8단계 래리 윌리엄스 순위 (상위 4 = 매수 최적, 1위 = 최고 종목)", "",
-              md(finals[[c for c in cols if c in finals]])]
-        base = os.path.join(OUT_DIR, f"screener_{day}")
-        finals.to_csv(base + ".csv", encoding="utf-8-sig", index_label="순위")
-    fb = status.get("fallback")
-    if fb:
-        fdf = pd.DataFrame(fb["ranked"]).rename(lambda i: i + 1)
-        L += ["", f"## 통과 종목 없음 → {fb['label']} 단계 {fb['count']}종목 중 래리 윌리엄스 최적 1종목", "",
-              md(fdf[[c for c in cols if c in fdf]])]
+        L += ["", "## 5단계 통과 종목 (래리 윌리엄스 점수·ATR% 순, 상위 4 = 매수 최적, 1위 = 최고 종목)", "",
+              md(finals[[c for c in COLS if c in finals]])]
+        finals.to_csv(os.path.join(OUT_DIR, f"screener_{day}.csv"), encoding="utf-8-sig", index_label="순위")
+    nm = status.get("near_miss")
+    if nm:
+        ndf = pd.DataFrame(nm["ranked"]).rename(lambda i: i + 1)
+        L += ["", f"## 통과 종목 없음 → {nm['label']} 단계 근접 {nm['count']}종목 (부족분: 기준 대비 %)", "",
+              md(ndf[[c for c in COLS + ["부족분"] if c in ndf]])]
     b = status.get("best")
     if b:
         p = b["plan"]
         L += ["", f"## 최고 종목: {b['종목명']} ({b['종목코드']})", "", b["analysis"], "",
-              "## 9단계 눌림목 매수가·매도가", "", "| 구분 | 가격(원) | 근거 |", "|---|---:|---|",
-              f"| 1차 매수 | {p['1차 매수가']:,} | 5일선({p['5일선']:,})과 종가-1ATR 중 높은 값 |",
-              f"| 2차 매수 | {p['2차 매수가']:,} | 20일선({p['20일선']:,})과 종가-2ATR 중 높은 값 |",
-              f"| 손절 | {p['손절가']:,} | 2차 매수가 -1ATR({p['ATR14']:,}) 종가 이탈 ({p['손절 시 손실(%)']}%) |",
-              f"| 1차 매도 | {p['1차 매도가']:,} | 평균 매수가 +2ATR (+{p['1차 매도 기대수익(%)']}%) |",
-              f"| 2차 매도 | {p['2차 매도가']:,} | 평균 매수가 +4ATR 또는 9개월 고점({p['9개월 고점']:,}) |"]
-    sh = status.get("short7")
-    if sh is not None:
-        L += ["", "## [병행] 4~7거래일 내 +10% 선도달 후보 (새 기준)", "",
-              "거래대금 30억↑ 중 ATR14/종가 ≥ 9%, 20일선 5일 상승 > 2%, 52주 고점 대비 -15% 이내, "
-              "종가가 당일 고저 범위 위쪽 절반. ATR% 높은 순 상위 4종목.",
-              "백테스트(다음 날 시가 진입, ±10% 중 먼저 닿는 쪽, 검증 2026-09-14~12-11) 상위 4종목: "
-              "4거래일 +10% 50.3% / -10% 37.8% (현재 1~7단계 25.0% / 26.3%), "
-              "7거래일 57.6% / 39.1% (현재 33.8% / 34.6%). 변동성이 큰 종목이라 손절도 잦습니다. "
-              "목표가·손절가는 종가 기준 ±10% (실제는 다음 날 시가 기준으로 다시 계산).", "",
-              f"통과 {sh['count']}종목"]
-        if sh["picks"]:
-            L += ["", "| 순위 | 종목 | 시장 | 종가 | ATR% | 20일선 5일상승(%) | 52주고점 대비(%) | 종가위치 | 목표가(+10%) | 손절가(-10%) |",
-                  "|---:|---|---|---:|---:|---:|---:|---:|---:|---:|"]
-            for i, d in enumerate(sh["picks"], 1):
-                L.append(f"| {i} | {d['종목명']}({d['종목코드']}) | {d['시장']} | {d['종가']:,} | {d['ATR%']} | "
-                         f"{d['20일선 5일상승(%)']} | {d['52주고점 대비(%)']} | {d['종가위치']} | "
-                         f"{d['목표가(+10%)']:,} | {d['손절가(-10%)']:,} |")
-    L += ["", "투자 권유가 아닙니다."]
+              "## 7단계 매매 가격", "", "| 구분 | 가격(원) | 근거 |", "|---|---:|---|",
+              f"| 눌림목 매수 | {p['매수가']:,} | 5일선({p['5일선']:,})과 종가-1ATR({p['ATR14']:,}) 중 높은 값 (종가 대비 {p['매수가 괴리(%)']}%) |",
+              f"| 목표 매도 | {p['목표가']:,} | 매수가 +10%, 4거래일 안 |",
+              f"| 손절 | {p['손절가']:,} | 매수가 -10% |",
+              f"| 참고: 52주 고점 | {p['52주 고점']:,} | |"]
+    L += ["", "백테스트: 다음 날 시가 진입 기준 4거래일 +10% 선도달 학습 43.5% / 검증 48.1%, "
+          "-10% 선도달도 약 45%. 투자 권유가 아닙니다."]
     text = "\n".join(L) + "\n"
     open(os.path.join(OUT_DIR, f"screener_{day}.md"), "w", encoding="utf-8").write(text)
     print(text)
