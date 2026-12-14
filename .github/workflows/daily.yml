@@ -1,23 +1,43 @@
 name: daily-screener
 on:
   schedule:
-    - cron: "35 6 * * 1-5"  # 매주 평일 15:35 KST (06:35 UTC, 장 마감 직후) -> 16시 전 리포트
+    # 평일 하루 3회 (08:00 장전 / 11:30 장중 / 16:00 장마감 KST). 예약 실행은 늦게 시작될 수 있어 조금 일찍 걸어 둠.
+    # 제시 시각 예약 작업이 workflow_dispatch 로 직접 실행하므로 이 예약은 백업용.
+    - cron: "30 22 * * 0-4"  # 07:30 KST (월~금)
+    - cron: "0 2 * * 1-5"    # 11:00 KST
+    - cron: "35 6 * * 1-5"   # 15:35 KST
   workflow_dispatch: {}
 permissions:
   contents: write
+concurrency:
+  group: daily-screener
+  cancel-in-progress: false
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: skip if a run finished in the last 50 minutes
+        id: check
+        run: |
+          last=$(grep -o '"run_at": "[^"]*"' reports/status.json 2>/dev/null | cut -d'"' -f4)
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ -n "$last" ] \
+             && [ $(( $(date -u +%s) - $(date -u -d "$last" +%s) )) -lt 3000 ]; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"; echo "50분 이내 실행 결과가 있어 건너뜀"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.check.outputs.skip != '1'
         with: { python-version: "3.12" }
-      - run: pip install pandas requests pykrx tabulate
-      - run: python screener.py
+      - if: steps.check.outputs.skip != '1'
+        run: pip install pandas numpy requests tabulate
+      - if: steps.check.outputs.skip != '1'
+        run: python screener.py
       - name: commit reports
+        if: steps.check.outputs.skip != '1'
         run: |
           git config user.name "screener-bot"
           git config user.email "screener-bot@users.noreply.github.com"
           git add reports
-          git commit -m "report $(date -u +%F)" || echo "no changes"
-          git push
+          git commit -m "report $(TZ=Asia/Seoul date '+%F %H:%M')" || { echo "no changes"; exit 0; }
+          for i in 1 2 3; do git pull --rebase -q && git push && break; sleep 5; done

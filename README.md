@@ -1,12 +1,23 @@
-# 급등 후보 종목 스크리너
+# 급등 전 종목 찾기 스크리너
 
-3개월 이상 하락한 종목 중 일목균형표 후행스팬이 2~4거래일 뒤 주가선 돌파가 예상되고(3일 우선),
-당일 거래량 > 60일 평균 또는 10/30일 평균거래량 골든크로스가 나왔으며,
-Williams Acc/Dist 가 EMA50 아래(음의 구름)에서 5거래일 이내 상향 돌파(양의 구름 전환)가 예상되는 종목 중
-시가총액 1000억원 이상인 종목 15개를 찾습니다.
+평일 하루 3회(08:00 장전 / 11:30 장중 / 16:00 장마감, 한국시간) 코스피·코스닥 보통주를 아래 9단계로 걸러
+당일 최적의 급등 후보를 제시합니다. 단계마다 통과 종목 수를 기록합니다.
 
-- 매주 평일 15:35 KST GitHub Actions 자동 실행 (`.github/workflows/daily.yml`)
-- 결과: `reports/latest.json`, `reports/screener_<날짜>.csv|md|html`
-- 로컬 실행: `pip install pandas requests pykrx tabulate && python screener.py`
+1. 당일 거래대금 30억원 이상
+2. 지수하락봉버팀 65% 이상 (최근 20거래일 중 지수 하락일에 지수보다 덜 빠지거나 오른 비율)
+3. Volume OSC(단기 7, 장기 14)와 일봉이 최근 7거래일 중 5일 이상 같은 방향
+4. 당일 거래량 > 60일 평균, 또는 10일·30일 평균거래량 골든크로스(최근 5거래일)
+5. Williams %R(14) > -42
+6. Williams Acc/Dist − MA70 구름(최근 9개월) 3분류: 음의구름 최고에서 정지·축소 시작 / 음의구름 축소 / 양의구름 확대
+7. 이평 정배열 초입 2분류: 5·20·60·120 / 5·20·60
+8. 래리 윌리엄스 지표(%R, Ultimate Oscillator, WAD, VIX Fix) 점수로 매수 최적 4종목 순위, 1위 = 최고 종목
+9. 최고 종목의 눌림목 매수가(1·2차), 손절가, 매도가(1·2차)
+
+통과 종목이 하나도 없으면 종목이 남은 마지막 단계의 종목들 중 래리 윌리엄스 점수 최적 1종목을 제시·분석합니다.
+
+- 실행: GitHub Actions `daily-screener` (예약 작업이 `workflow_dispatch` 로 회차마다 실행)
+- 결과: `reports/status.json`(단계별 통과 수·최고 종목·매수/매도가), `reports/latest.json`(7단계 통과 종목, 순위순),
+  `reports/screener_<날짜>.md|csv`
+- 로컬 실행: `pip install pandas numpy requests tabulate && python screener.py`
 
 투자 권유가 아닙니다.
