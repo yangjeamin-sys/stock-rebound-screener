@@ -44,6 +44,8 @@ GC_DAYS = 5
 WR_MIN = -42
 WAD_MA, WAD_LOOKBACK = 70, 189   # 9개월 ~ 189거래일
 PICK_N = 4
+# 병행 기준: 4·7거래일 내 +10% 선도달 후보 (backtest/ 학습 2026-02~09, 검증 09~12)
+SHORT_ATR, SHORT_MA20UP, SHORT_HI250, SHORT_CLPOS = 9.0, 2.0, -15.0, 0.5
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 KST = dt.timezone(dt.timedelta(hours=9))
 STAGES = ["1_거래대금30억", "2_지수하락버팀65", "3_VOSC정방향", "4_거래량",
@@ -133,6 +135,20 @@ def atr(x, n=14):
     pc = x.c.shift()
     tr = pd.concat([x.h - x.l, (x.h - pc).abs(), (x.l - pc).abs()], axis=1).max(axis=1)
     return tr.rolling(n).mean()
+
+
+def short_metrics(x, m):
+    """병행 기준 지표: ATR14/종가, 20일선 5일 상승률, 250일 고점 대비, 당일 고저 범위 내 종가 위치"""
+    c = x.c
+    ma20 = c.rolling(20).mean()
+    rng = float(x.h.iloc[-1] - x.l.iloc[-1])
+    m["ATR%"] = round(float(atr(x).iloc[-1] / c.iloc[-1] * 100), 1)
+    m["20일선 5일상승(%)"] = round(float(ma20.iloc[-1] / ma20.iloc[-6] - 1) * 100, 1)
+    m["52주고점 대비(%)"] = round(float(c.iloc[-1] / x.h.iloc[-250:].max() - 1) * 100, 1)
+    m["종가위치"] = round(float((c.iloc[-1] - x.l.iloc[-1]) / rng), 2) if rng > 0 else 0.0
+    m["단기후보"] = bool(m["ATR%"] >= SHORT_ATR and m["20일선 5일상승(%)"] > SHORT_MA20UP
+                       and m["52주고점 대비(%)"] >= SHORT_HI250 and m["종가위치"] >= SHORT_CLPOS)
+    return m
 
 
 def evaluate(x, ix, m):
@@ -327,6 +343,7 @@ def run():
             m["%R 3일변화"] = round(float(wr.iloc[-1] - wr.iloc[-4]), 1)
             stage = evaluate(x, idx[row.market], m)
             larry_williams(x, m)
+            short_metrics(x, m)
             return stage, m, x
         except Exception as e:
             print(row.code, e, file=sys.stderr)
@@ -359,6 +376,14 @@ def run():
             fallback = {"stage": STAGES[last - 1], "label": LABELS[STAGES[last - 1]],
                         "count": int(len(ranked)),
                         "ranked": json.loads(ranked.head(10).to_json(orient="records", force_ascii=False))}
+    shorts = pd.DataFrame([m for _, m, _ in out if m.get("단기후보")])
+    short_out = {"count": int(len(shorts)), "picks": []}
+    if not shorts.empty:
+        shorts = shorts.sort_values("ATR%", ascending=False).head(PICK_N)
+        for _, r in shorts.iterrows():
+            d = json.loads(r.to_json(force_ascii=False))
+            d["목표가(+10%)"], d["손절가(-10%)"] = tick(d["종가"] * 1.1), tick(d["종가"] * 0.9)
+            short_out["picks"].append(d)
     plan = trade_plan(data[best["종목코드"]]) if best else None
     best_out = None
     if best:
@@ -381,7 +406,7 @@ def run():
         "wad_classes": {k: by("WAD구름", k) for k in "ABC"},
         "ma_classes": {"4선": [m["종목명"] for s, m, _ in out if s == 7 and m["정배열초입"] == "4선"],
                        "3선": [m["종목명"] for s, m, _ in out if s == 7 and m["정배열초입"] == "3선"]},
-        "best": best_out, "fallback": fallback}
+        "best": best_out, "fallback": fallback, "short7": short_out}
     save(finals, day, status)
     return status
 
@@ -429,6 +454,23 @@ def save(finals, day, status):
               f"| 손절 | {p['손절가']:,} | 2차 매수가 -1ATR({p['ATR14']:,}) 종가 이탈 ({p['손절 시 손실(%)']}%) |",
               f"| 1차 매도 | {p['1차 매도가']:,} | 평균 매수가 +2ATR (+{p['1차 매도 기대수익(%)']}%) |",
               f"| 2차 매도 | {p['2차 매도가']:,} | 평균 매수가 +4ATR 또는 9개월 고점({p['9개월 고점']:,}) |"]
+    sh = status.get("short7")
+    if sh is not None:
+        L += ["", "## [병행] 4~7거래일 내 +10% 선도달 후보 (새 기준)", "",
+              "거래대금 30억↑ 중 ATR14/종가 ≥ 9%, 20일선 5일 상승 > 2%, 52주 고점 대비 -15% 이내, "
+              "종가가 당일 고저 범위 위쪽 절반. ATR% 높은 순 상위 4종목.",
+              "백테스트(다음 날 시가 진입, ±10% 중 먼저 닿는 쪽, 검증 2026-09-14~12-11) 상위 4종목: "
+              "4거래일 +10% 50.3% / -10% 37.8% (현재 1~7단계 25.0% / 26.3%), "
+              "7거래일 57.6% / 39.1% (현재 33.8% / 34.6%). 변동성이 큰 종목이라 손절도 잦습니다. "
+              "목표가·손절가는 종가 기준 ±10% (실제는 다음 날 시가 기준으로 다시 계산).", "",
+              f"통과 {sh['count']}종목"]
+        if sh["picks"]:
+            L += ["", "| 순위 | 종목 | 시장 | 종가 | ATR% | 20일선 5일상승(%) | 52주고점 대비(%) | 종가위치 | 목표가(+10%) | 손절가(-10%) |",
+                  "|---:|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+            for i, d in enumerate(sh["picks"], 1):
+                L.append(f"| {i} | {d['종목명']}({d['종목코드']}) | {d['시장']} | {d['종가']:,} | {d['ATR%']} | "
+                         f"{d['20일선 5일상승(%)']} | {d['52주고점 대비(%)']} | {d['종가위치']} | "
+                         f"{d['목표가(+10%)']:,} | {d['손절가(-10%)']:,} |")
     L += ["", "투자 권유가 아닙니다."]
     text = "\n".join(L) + "\n"
     open(os.path.join(OUT_DIR, f"screener_{day}.md"), "w", encoding="utf-8").write(text)
