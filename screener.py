@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 급등 전 종목 찾기 스크리너: 지수 급락 뒤 과매도 반등 (다듬은 안 1)
-(평일 08:00 장전 / 11:30 장중 / 16:00 장마감 하루 3회)
+(평일 16:00 KRX 마감 스크린 · 20:10 NXT 마감 확인 · 08:50 시가 전 최종 확인)
 
 단계 (위에서부터 차례로 걸러냄, 단계마다 통과 종목 수를 기록)
  1) 코스피 보통주, 당일(장전 실행이면 직전 거래일) 거래대금 30억원 이상 (ETF·ETN·스팩·리츠·우선주 제외)
@@ -213,16 +213,80 @@ def analysis_text(b, plan, ix5, near=None):
 
 # ---------------- 실행 ----------------
 def session_name(now):
+    """회차: 16:00 KRX 마감 스크린 / 20:10 NXT 마감 확인 / 08:50 시가 전 최종 확인 (장중 실행은 참고용)"""
     t = now.hour * 60 + now.minute
-    if t < 10 * 60:
-        return "08:00 장전"
-    if t < 14 * 60:
-        return "11:30 장중"
-    return "16:00 장마감"
+    if t < 9 * 60:
+        return "08:50 시가 전 최종 확인"
+    if t < 15 * 60 + 30:
+        return "장중 참고"
+    if t < 18 * 60:
+        return "16:00 KRX 마감 스크린"
+    return "20:10 NXT 마감 확인"
 
 
-def run():
-    now = dt.datetime.now(KST)
+def nxt_quote(code):
+    """네이버 종목 기본정보의 NXT(프리·애프터마켓) 가격"""
+    for i in range(3):
+        try:
+            d = S.get(f"https://m.stock.naver.com/api/stock/{code}/basic", timeout=10).json()
+            o = d.get("overMarketPriceInfo") or {}
+            return {"KRX 현재가": _num(d.get("closePrice")), "NXT 세션": o.get("tradingSessionType", ""),
+                    "NXT 상태": o.get("overMarketStatus", ""), "NXT 가격": _num(o.get("overPrice")),
+                    "NXT 시각": o.get("localTradedAt", "")}
+        except Exception:
+            time.sleep(1 + i)
+    return {}
+
+
+def nxt_check(now):
+    """20:10 / 08:50 회차: 16:00 스크린 후보의 NXT 가격으로 다음 KRX 시가 갭하락(-2% 초과) 가능성 확인.
+    실제 매수 판단은 백테스트와 같이 KRX 시가(09:00) 기준."""
+    path = os.path.join(OUT_DIR, "status.json")
+    try:
+        st = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        st = {}
+    if not str(st.get("criteria", "")).startswith("안1"):
+        print("16:00 스크린 결과가 없어 먼저 스크린합니다", file=sys.stderr)
+        st = run(now)
+    cands = list(st.get("pick_plans") or [])
+    b = st.get("best")
+    if not cands and b:   # 통과 0개 → 근접 대체 1종목(참고)
+        cands = [{"종목명": b["종목명"], "종목코드": b["종목코드"], **b["plan"]}]
+    items = []
+    for c in cands:
+        q = nxt_quote(c["종목코드"])
+        base = c["기준 종가"]
+        px = q.get("NXT 가격") or 0
+        gap = round((px / base - 1) * 100, 2) if px and base else None
+        verdict = ("NXT 미거래·가격 없음 (09:00 KRX 시가로만 판단)" if gap is None else
+                   "갭하락 조건(-2% 초과) 충족 가능성 높음" if gap < -GAP * 100 else
+                   "아직 갭하락 조건 미충족")
+        items.append({**c, **q, "기준 종가 대비(%)": gap, "판단": verdict})
+    sess = session_name(now)
+    st["nxt_check"] = {"session": sess, "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(), "items": items}
+    json.dump(st, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    L = [f"# {sess} ({now.strftime('%Y-%m-%d %H:%M')} KST)", "",
+         f"16:00 스크린 기준일 {st.get('date')} · {st.get('summary', '')}", "",
+         "매수 규칙: 다음 KRX 시가(09:00)가 기준 종가보다 2% 넘게 낮게 시작할 때만 시가 매수, 목표 +11%, 손절 -10%, 14거래일.",
+         "NXT 가격은 KRX 시가를 미리 가늠하는 참고값입니다.", ""]
+    if items:
+        L += ["| 종목 | 기준 종가 | 매수 조건(시가 이하) | NXT 가격 | 기준 종가 대비 | NXT 세션·시각 | 판단 |",
+              "|---|---:|---:|---:|---:|---|---|"]
+        L += [f"| {i['종목명']}({i['종목코드']}) | {i['기준 종가']:,} | {i['매수 조건(시가 이하)']:,} | "
+              f"{int(i.get('NXT 가격') or 0):,} | {i['기준 종가 대비(%)'] if i['기준 종가 대비(%)'] is not None else '-'}% | "
+              f"{i.get('NXT 세션', '')} {i.get('NXT 시각', '')[11:16]} | {i['판단']} |" for i in items]
+    else:
+        L += ["확인할 후보가 없습니다 (16:00 스크린에서 매수 신호 없음)."]
+    text = "\n".join(L) + "\n"
+    tag = "0850" if now.hour < 12 else "2010"
+    open(os.path.join(OUT_DIR, f"nxt_{st.get('date')}_{tag}.md"), "w", encoding="utf-8").write(text)
+    print(text)
+    return st
+
+
+def run(now=None):
+    now = now or dt.datetime.now(KST)
     start = (now - dt.timedelta(days=200)).strftime("%Y%m%d")
     ix = daily_ohlcv("KOSPI", start)
     kq = daily_ohlcv("KOSDAQ", start)
@@ -359,4 +423,13 @@ def save(finals, day, status):
 
 
 if __name__ == "__main__":
-    run()
+    # 16:00 회차(및 장중·수동 실행)는 스크린, 18시~다음 날 09시 회차는 NXT 확인.
+    # --screen / --nxt 로 강제 지정 가능
+    _now = dt.datetime.now(KST)
+    _t = _now.hour * 60 + _now.minute
+    if "--screen" in sys.argv:
+        run(_now)
+    elif "--nxt" in sys.argv or _t >= 18 * 60 or _t < 9 * 60:
+        nxt_check(_now)
+    else:
+        run(_now)

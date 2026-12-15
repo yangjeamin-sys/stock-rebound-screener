@@ -1,11 +1,11 @@
 name: daily-screener
 on:
   schedule:
-    # 평일 하루 3회 (08:00 장전 / 11:30 장중 / 16:00 장마감 KST). 예약 실행은 늦게 시작될 수 있어 조금 일찍 걸어 둠.
-    # 제시 시각 예약 작업이 workflow_dispatch 로 직접 실행하므로 이 예약은 백업용.
-    - cron: "30 22 * * 0-4"  # 07:30 KST (월~금)
-    - cron: "0 2 * * 1-5"    # 11:00 KST
-    - cron: "35 6 * * 1-5"   # 15:35 KST
+    # 평일 하루 3회: 16:00 KRX 마감 스크린 / 20:10 NXT 마감 확인 / 08:50 시가 전 최종 확인 (KST)
+    # 예약 작업이 workflow_dispatch 로 직접 실행하므로 이 예약은 백업용. 실행 시각으로 모드 자동 선택.
+    - cron: "45 6 * * 1-5"   # 15:45 KST 스크린
+    - cron: "5 11 * * 1-5"   # 20:05 KST NXT 확인
+    - cron: "40 23 * * 0-4"  # 08:40 KST NXT 확인
   workflow_dispatch: {}
 permissions:
   contents: write
