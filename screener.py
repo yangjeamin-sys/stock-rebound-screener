@@ -18,7 +18,8 @@
 근거: backtest/ (다음 날 시가 진입, 14거래일 +11%/-10% 선도달, ATR 10% 이상 기준으로 검증한 수치이며 6~11% 범위는 미검증)
   학습 2026-02~09-11: 성공 74.1% / 손절 21.8% (170건), 검증 09-14~11-24: 74.5% / 25.5% (51건)
 
-데이터: 네이버 금융 (m.stock.naver.com 종목·거래대금, api.finance.naver.com 일봉)
+데이터: 네이버 금융 (m.stock.naver.com 종목·거래대금·KRX 종가, api.finance.naver.com 일봉)
+  장 마감 뒤에는 일봉 종가에 NXT 애프터마켓 체결가가 섞이므로 당일 종가는 KRX 정규장 종가로 바꿔 쓴다.
 실행: python screener.py   (결과는 ./reports/)
 필요 패키지: pip install pandas numpy requests tabulate
 """
@@ -101,6 +102,33 @@ def daily_ohlcv(symbol, start):
         except Exception:
             time.sleep(1 + i)
     return None
+
+
+def krx_close(code):
+    """KRX 정규장 종가와 등락률. 네이버 일봉은 15:30 뒤 NXT 애프터마켓 체결가로 종가가 계속 바뀌지만,
+    종목 기본정보의 closePrice 는 KRX 종가로 고정된다. 반환: (날짜 YYYY-MM-DD, 종가, 등락률 %) 또는 None"""
+    for i in range(3):
+        try:
+            d = S.get(f"https://m.stock.naver.com/api/stock/{code}/basic", timeout=10).json()
+            c = _num(d.get("closePrice"))
+            if c > 0:
+                return str(d.get("localTradedAt", ""))[:10], c, _num(d.get("fluctuationsRatio"))
+        except Exception:
+            pass
+        time.sleep(1 + i)
+    return None
+
+
+def use_krx_close(x, code):
+    """마지막 일봉의 종가를 KRX 정규장 종가로 교체. 반환: (일봉, 등락률 %), 확인하지 못하면 (원래 일봉, None)"""
+    q = krx_close(code)
+    if not q or q[0] != x.index[-1].strftime("%Y-%m-%d"):
+        return x, None
+    x, last = x.copy(), x.index[-1]
+    x.loc[last, "c"] = q[1]
+    x.loc[last, "h"] = max(x.loc[last, "h"], q[1])
+    x.loc[last, "l"] = min(x.loc[last, "l"], q[1])
+    return x, q[2]
 
 
 # ---------------- 지표 ----------------
@@ -299,16 +327,26 @@ def run(now=None):
         sys.exit("종목 목록을 받지 못했습니다")
     base = tl[tl.apply(is_common, axis=1) & (tl["market"] == "KOSPI")]
     f1 = base[base["value"] >= MIN_VALUE_MIL]
+    after_close = not 9 * 60 <= now.hour * 60 + now.minute < 15 * 60 + 30   # 장중이 아니면 종가를 KRX 종가로 고정
     print(f"전체 {len(tl)} / 코스피 보통주 {len(base)} / 거래대금 30억↑ {len(f1)} / 코스피 5일 {ix5:+.2f}%", file=sys.stderr)
+
+    no_krx = []   # KRX 종가를 확인하지 못해 일봉 종가를 그대로 쓴 종목
 
     def work(row):
         try:
             x = daily_ohlcv(row.code, start)
             if x is None or len(x) < 40 or x.index[-1] != last_day:
                 return 1, None, None
+            chg = None
+            if after_close:
+                x, chg = use_krx_close(x, row.code)
+                if chg is None:
+                    no_krx.append(row.name)
+            if chg is None:
+                chg = round(float(x.c.iloc[-1] / x.c.iloc[-2] - 1) * 100, 2)
             m = {"종목코드": row.code, "종목명": row.name, "시장": row.market,
                  "시가총액(억원)": int(row.mcap), "거래대금(억원)": int(row.value / 100),
-                 "종가": int(x.c.iloc[-1]), "등락률(%)": round(float(x.c.iloc[-1] / x.c.iloc[-2] - 1) * 100, 2)}
+                 "종가": int(x.c.iloc[-1]), "등락률(%)": chg}
             wr = williams_r(x)
             m["Williams %R"] = round(float(wr.iloc[-1]), 1)
             m["%R 3일변화"] = round(float(wr.iloc[-1] - wr.iloc[-4]), 1)
@@ -322,6 +360,8 @@ def run(now=None):
     with ThreadPoolExecutor(max_workers=6) as ex:
         out = [o for o in ex.map(work, f1.itertuples()) if o[1]]
     data = {m["종목코드"]: x for _, m, x in out}
+    if no_krx:
+        print(f"KRX 종가 미확인 {len(no_krx)}종목(일봉 종가 사용): {', '.join(no_krx)}", file=sys.stderr)
 
     def rank(d):
         d = d.assign(_pref=(d["거래대금(억원)"] >= PREF_VALUE).astype(int))
@@ -371,7 +411,8 @@ def run(now=None):
         "criteria": "안1 지수급락 과매도반등 (14일 +11%/-10%)", "run_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "session": session_name(now), "date": day, "scanned": int(len(base)), "kospi_5d_pct": round(ix5, 2),
         "funnel": funnel, "hits": int(len(finals)), "picks": names, "pick_plans": pick_plans, "summary": summary,
-        "index_1d_pct": ix1, "index_7d_pct": ix7, "best": best_out, "near_miss": near}
+        "index_1d_pct": ix1, "index_7d_pct": ix7, "best": best_out, "near_miss": near,
+        "krx_close_missing": no_krx}
     save(finals, day, status)
     return status
 
