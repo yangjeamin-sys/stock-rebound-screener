@@ -5,7 +5,7 @@
 
 단계 (위에서부터 차례로 걸러냄, 단계마다 통과 종목 수를 기록)
  1) 코스피 보통주, 당일(장전 실행이면 직전 거래일) 거래대금 30억원 이상 (ETF·ETN·스팩·리츠·우선주 제외)
- 2) 변동성: ATR14 / 종가 >= 10%
+ 2) 변동성: 6% <= ATR14 / 종가 <= 11%
  3) 시장: 코스피 지수가 5거래일 전 대비 3% 넘게 하락
  4) 과매도: Ultimate Oscillator(7,14,28) < 40  (래리 윌리엄스)
  5) 순위: 거래대금 100억원 이상 우선, 그다음 UO 낮은 순 → 상위 4종목, 1위 = 최고 종목
@@ -15,7 +15,7 @@
 어느 단계에서 통과 종목이 0개가 되면(프로젝트 규칙) 그 단계에서 아깝게 탈락한 근접 종목
 (기준까지의 부족분이 작은 순 5종목) 중 최적 1종목을 제시하고 분석한다.
 
-근거: backtest/ (다음 날 시가 진입, 14거래일 +11%/-10% 선도달)
+근거: backtest/ (다음 날 시가 진입, 14거래일 +11%/-10% 선도달, ATR 10% 이상 기준으로 검증한 수치이며 6~11% 범위는 미검증)
   학습 2026-02~09-11: 성공 74.1% / 손절 21.8% (170건), 검증 09-14~11-24: 74.5% / 25.5% (51건)
 
 데이터: 네이버 금융 (m.stock.naver.com 종목·거래대금, api.finance.naver.com 일봉)
@@ -30,7 +30,7 @@ import requests
 
 UA = {"User-Agent": "Mozilla/5.0"}
 MIN_VALUE_MIL = 3000          # 1) 거래대금 30억원 (단위: 백만원)
-ATR_MIN = 10.0                # 2) ATR14/종가 %
+ATR_MIN, ATR_MAX = 6.0, 11.0    # 2) ATR14/종가 % 범위
 IX5_MAX = -3.0                # 3) 코스피 5일 등락률 %
 UO_MAX = 40.0                 # 4) Ultimate Oscillator
 PREF_VALUE = 100              # 5) 우선 순위 거래대금(억원)
@@ -38,9 +38,9 @@ GAP, TARGET, STOP, HOLD = 0.02, 0.11, 0.10, 14
 PICK_N, NEAR_N = 4, 5
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 KST = dt.timezone(dt.timedelta(hours=9))
-STAGES = ["1_코스피거래대금30억", "2_ATR10", "3_지수5일하락", "4_UO40미만", "5_최적4종목"]
+STAGES = ["1_코스피거래대금30억", "2_ATR6_11", "3_지수5일하락", "4_UO40미만", "5_최적4종목"]
 LABELS = {"1_코스피거래대금30억": "1) 코스피 거래대금 30억원 이상",
-          "2_ATR10": "2) ATR14/종가 10% 이상",
+          "2_ATR6_11": "2) ATR14/종가 6~11%",
           "3_지수5일하락": "3) 코스피 5일 -3% 넘게 하락",
           "4_UO40미만": "4) Ultimate Oscillator < 40",
           "5_최적4종목": "5) 거래대금·UO 순위 상위 4종목"}
@@ -172,8 +172,8 @@ def metrics(x, m, ix5):
     m["UO(7,14,28)"] = round(float(ultimate_osc(x).iloc[-1]), 1)
     m["5일 등락(%)"] = round(float(c.iloc[-1] / c.iloc[-6] - 1) * 100, 1)
     m["20일선 이격(%)"] = round(float(c.iloc[-1] / c.rolling(20).mean().iloc[-1] - 1) * 100, 1)
-    ok = {2: m["ATR%"] >= ATR_MIN, 3: ix5 < IX5_MAX, 4: m["UO(7,14,28)"] < UO_MAX}
-    short = {2: (ATR_MIN - m["ATR%"]) / ATR_MIN, 3: (ix5 - IX5_MAX) / -IX5_MAX,
+    ok = {2: ATR_MIN <= m["ATR%"] <= ATR_MAX, 3: ix5 < IX5_MAX, 4: m["UO(7,14,28)"] < UO_MAX}
+    short = {2: max((ATR_MIN - m["ATR%"]) / ATR_MIN, (m["ATR%"] - ATR_MAX) / ATR_MAX), 3: (ix5 - IX5_MAX) / -IX5_MAX,
              4: (m["UO(7,14,28)"] - UO_MAX) / UO_MAX}
     stage = 1
     for k in (2, 3, 4):
@@ -200,7 +200,7 @@ def analysis_text(b, plan, ix5, near=None):
                  f"최적 1종목입니다 ({near['miss']}). 조건을 다 채우지 못했으므로 참고용입니다.")
     s.append(f"{b['종목명']}({b['종목코드']}) 종가 {plan['기준 종가']:,}원({b['등락률(%)']:+}%), "
              f"거래대금 {b['거래대금(억원)']:,}억원, 5일 {b['5일 등락(%)']:+}%.")
-    s.append(f"코스피 5일 {ix5:+.1f}% 급락 속에 ATR {b['ATR%']}%의 고변동 종목이 "
+    s.append(f"코스피 5일 {ix5:+.1f}% 급락 속에 ATR {b['ATR%']}%(기준 6~11%) 종목이 "
              f"UO {b['UO(7,14,28)']}, Williams %R {b['Williams %R']}로 과매도 구간입니다.")
     if b["거래대금(억원)"] < PREF_VALUE:
         s.append(f"거래대금이 {PREF_VALUE}억원 미만이라 시가 체결이 불리할 수 있습니다.")
@@ -415,7 +415,7 @@ def save(finals, day, status):
               f"| 목표 매도 | {p['목표가']:,} | 매수가 +11% (예시는 매수 조건가 기준) |",
               f"| 손절 | {p['손절가']:,} | 매수가 -10% |",
               f"| 보유 기한 | {p['보유 기한(거래일)']}거래일 | 목표·손절 모두 없으면 정리 |"]
-    L += ["", "백테스트(14거래일 +11%/-10% 선도달): 학습 성공 74.1% / 손절 21.8%, 검증 74.5% / 25.5%. "
+    L += ["", "백테스트(ATR 10% 이상 기준, 14거래일 +11%/-10% 선도달, 현재 ATR 6~11% 범위는 미검증): 학습 성공 74.1% / 손절 21.8%, 검증 74.5% / 25.5%. "
           "신호는 지수 급락 직후에만 나옵니다. 투자 권유가 아닙니다."]
     text = "\n".join(L) + "\n"
     open(os.path.join(OUT_DIR, f"screener_{day}.md"), "w", encoding="utf-8").write(text)
